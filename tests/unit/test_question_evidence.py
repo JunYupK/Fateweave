@@ -5,46 +5,28 @@ from itertools import pairwise
 from typing import get_args
 
 import pytest
+from question_charts import make_chart, pair_charts, zi_chart
 
-from fateweave.domain.calendar import normalize_birth
-from fateweave.domain.manse import compute_chart
 from fateweave.domain.question import SHARED_RULES, TOPICS, build_question
 from fateweave.domain.rules import evidence_digest
 from fateweave.domain.yearly import TOPICS as MARK_TOPICS
 from fateweave.domain.yearly import build_yearly_evidence, rolling_months
 from fateweave.models.facts import ChartSnapshot
-from fateweave.models.inputs import BirthProfileInput, TopicKey
+from fateweave.models.inputs import TopicKey
 
 TODAY = date(2026, 12, 31)
 ONE_PERSON = [k for k, t in TOPICS.items() if t.people == 1]
 TIMED = ("job_change", "money_timing", "love_outlook", "slump")
 
 
-def chart(
-    birth_date: str, birth_time: time | None, gender: str, start: int = 2026, years: int = 2
-) -> ChartSnapshot:
-    birth = normalize_birth(
-        BirthProfileInput(
-            birth_date=birth_date,
-            calendar="solar",
-            birth_time=birth_time,
-            gender_for_daewoon=gender,
-        )
-    )
-    return compute_chart(birth, sewoon_start_year=start, sewoon_years=years)
-
-
 @pytest.fixture(scope="module")
 def zi() -> ChartSnapshot:
-    return chart("1990-03-12", time(10, 30), "male")
+    return zi_chart()
 
 
 @pytest.fixture(scope="module")
 def pair() -> list[ChartSnapshot]:
-    return [
-        chart("1990-03-10", time(10, 30), "male", years=10),
-        chart("1990-03-19", time(10, 30), "female", years=10),
-    ]
+    return pair_charts()
 
 
 @pytest.mark.parametrize(
@@ -138,16 +120,16 @@ def test_marry_partner(pair):
 
 
 def test_unknown_hour_works_for_every_topic(pair):
-    solo = chart("1995-08-15", None, "female")
+    solo = make_chart("1995-08-15", None, "female")
     for topic, spec in TOPICS.items():
-        charts = [solo] if spec.people == 1 else [pair[0], chart("1995-08-15", None, "female")]
+        charts = [solo] if spec.people == 1 else [pair[0], make_chart("1995-08-15", None, "female")]
         assert build_question(topic, charts, date(2027, 2, 4))[0]
 
 
 def test_yearly_catalog_is_unchanged():
     """Digests taken before month and year rules were shared with the question topics."""
-    z = chart("1990-03-12", time(10, 30), "male", 2027, 1)
-    n = chart("1995-08-15", None, "female", 2027, 1)
+    z = make_chart("1990-03-12", time(10, 30), "male", 2027, 1)
+    n = make_chart("1995-08-15", None, "female", 2027, 1)
     assert evidence_digest(build_yearly_evidence(z, 2027)) == (
         "747c81da8c2dda81823ad514ebc75b2bc012c2c1d5b77b1f28aada458ac058a0"
     )

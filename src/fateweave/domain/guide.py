@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any, NamedTuple
 
 from fateweave.domain.plain import PLAIN_TERMS
+from fateweave.domain.question import TOPICS
 
 
 class Section(NamedTuple):
@@ -323,11 +324,44 @@ YEARLY: tuple[Section, ...] = (
     ),
 )
 
+QUESTION: tuple[Section, ...] = (
+    Section(
+        "answer",
+        "한 줄 답",
+        40,
+        150,
+        "질문에 바로 답한다. 결정을 대신하지 않고 어느 쪽이 나아 보이는지와 조건을 한두 문장으로.",
+    ),
+    Section(
+        "reasons",
+        "이유",
+        300,
+        600,
+        "근거 두세 가지를 일상의 말로. 달별 표시가 있는 주제는 어느 달인지 구체적으로 쓴다. "
+        "저장하면 서버가 12개월 표시 표를 이 섹션 뒤에 붙인다.",
+    ),
+    Section(
+        "counterpoints",
+        "반대로 볼 점",
+        150,
+        300,
+        "답과 어긋나거나 조심할 근거를 숨기지 않고 쓴다. 살피면 되는 것을 함께.",
+    ),
+    Section(
+        "self_check",
+        "스스로 확인할 것",
+        50,
+        200,
+        "사주로는 알 수 없고 본인만 확인할 수 있는 질문 두세 개.",
+    ),
+)
+
 SECTIONS: dict[str, tuple[Section, ...]] = {
     "individual": INDIVIDUAL,
     "couple": COUPLE,
     "general": GENERAL,
     "yearly": YEARLY,
+    "question": QUESTION,
 }
 
 # Required sections of rules-v1 analyses (prepared before rules-v2); no minimum length.
@@ -454,6 +488,27 @@ YEARLY_STYLE_RULES: tuple[str, ...] = (
 )
 
 
+QUESTION_STYLE_RULES: tuple[str, ...] = (
+    "답은 결정을 돕는 해석이다. '이직하세요', '헤어지세요'처럼 하라거나 하지 말라고 끝내지 않는다. "
+    "answer에 '무조건', '틀림없이', '100%'를 쓰면 VERDICT_STATED로 거절된다.",
+    "좋게 볼 점과 걸리는 점을 모두 쓴다. 답이 좋지 않아도 겁을 주지 말고 지금 할 수 있는 일을 "
+    "하나 넣는다.",
+    "다른 사람의 마음, 성격, 잘못을 짐작하지 않는다. 합격·당첨, 투자 종목과 사고파는 시점, "
+    "병·수술·임신·수명은 말하지 않는다.",
+    "질문과 이어지지 않는 근거를 늘어놓지 않는다. 리포트를 되풀이하지 말고 질문에 답한다.",
+    "출생 시각 미상·경계·전통 해석이라는 한계는 caveats에 한 번 쓴다(비어 있으면 MISSING_CAVEATS).",
+)
+# Topics with monthly marks (assessments.month_luck).
+QUESTION_MONTH_RULES: tuple[str, ...] = (
+    "달과 해의 표시는 assessments.month_luck의 값을 그대로 쓴다. 다르게 쓰면 MONTH_MARK_MISMATCH로 "
+    "거절된다. 건강의 좋은 표시는 '안정'이다.",
+    "달은 이번 달부터 12개월만 말한다. 지난 달을 권하지 않고, 해가 바뀌는 달은 '2027년 1월'처럼 "
+    "연도를 붙인다. '올해'는 묻는 날이 든 해다. 더 먼 달이 궁금하면 신년운세를 권한다.",
+    "'기회인 달', '주의할 달'은 이 질문의 주제로 읽힌다. 다른 주제라면 '재물이 기회인 달'처럼 "
+    "주제를 붙인다. 해당하는 달이 없으면 '두드러진 달이 없다'고 쓴다.",
+)
+
+
 def rule_version_number(version: str) -> int:
     """'rules-v6' -> 6."""
     return int(version.rsplit("-v", 1)[1])
@@ -471,8 +526,42 @@ def section_labels() -> dict[str, str]:
     return labels
 
 
-def writing_guide(mode: str) -> dict[str, Any]:
-    """The guide returned with every rules-v2 prepare_analysis result."""
+def _question_guide(topic: str) -> dict[str, Any]:
+    spec = TOPICS[topic]
+    couple = spec.people == 2
+    rules = [
+        *STYLE_RULES,
+        *QUESTION_STYLE_RULES,
+        *(QUESTION_MONTH_RULES if spec.mark_topics else ()),
+        *(COUPLE_STYLE_RULES if couple else ()),
+    ]
+    cited = ", ".join(" 또는 ".join(group) for group in spec.citations)
+    guide: dict[str, Any] = {
+        "topic": topic,
+        "topic_hint": spec.hint,
+        "sections": [s._asdict() for s in QUESTION],
+        "style_rules": rules,
+        "minimum_total_chars": sum(s.min_chars for s in QUESTION),
+        "target_total_chars": sum(s.target_chars for s in QUESTION),
+        "plain_terms": dict(PLAIN_TERMS),
+        "required_citations": [list(group) for group in spec.citations],
+        "claims": (
+            "답의 근거가 된 계산값은 computed claim으로, 해석은 interpretation claim으로 남긴다. "
+            f"{cited} evidence를 각각 인용하는 claim과 computed claim이 최소 1개씩 필요하다."
+            + (f" {SCORE_RULE}은 computed_values에 score를 적는다." if couple else "")
+        ),
+    }
+    if couple:
+        guide["required_score_rule"] = SCORE_RULE
+    return guide
+
+
+def writing_guide(mode: str, topic: str | None = None) -> dict[str, Any]:
+    """The guide returned with every rules-v2 prepare_analysis result (`topic`: questions)."""
+    if mode == "question":
+        if topic is None:
+            raise ValueError("a question guide needs its topic")
+        return _question_guide(topic)
     sections = SECTIONS[mode]
     couple = mode == "couple"
     extra = {

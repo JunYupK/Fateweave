@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Topics, in order: `job_change`, `work_style`, `money_timing`, `money_habit`, `love_outlook`, `marry_partner`, `relation_conflict`, `slump`. Only `marry_partner` takes two people.
-- Sections: answer 40/150, reasons 300/600, counterpoints 150/300, self_check 80/200 (min/target).
+- Sections: answer 40/150, reasons 300/600, counterpoints 150/300, self_check 50/200 (min/target).
 - `question` is 1–200 characters after trimming. It is stored in the snapshot and never logged.
 - `RULE_VERSION` stays `rules-v6`, marks stay `year-luck-v1`. The evidence, guides and validation of the other four modes do not change.
 - No real birth data in tests. Never put the connector key anywhere (CLAUDE.md).
