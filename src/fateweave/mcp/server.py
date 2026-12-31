@@ -52,8 +52,8 @@ Fateweave는 전통 명리(myeongri) 해석으로 결혼 사주(individual), 커
 
 작업 순서 (workflow):
 1. `prepare_analysis`를 호출한다 (`couple`만 profile 2개, `question`은 아래 참고, 나머지는 1개). \
-`yearly`는 볼 연도를 `target_year`로 넘긴다. 사용자가 연도를 말하지 않으면 생략한다(10~12월에는 다음 해, 그 밖에는 \
-올해). 응답의 `analysis_id`, `facts`, `evidence_catalog`, `assessments`, `missing_data`만 \
+`yearly`는 볼 연도를 `target_year`로 넘긴다. 사용자가 연도를 말하지 않으면 생략한다\
+(10~12월에는 다음 해, 그 밖에는 올해). 응답의 `analysis_id`, `facts`, `evidence_catalog`, `assessments`, `missing_data`만 \
 근거로 쓴다.
 2. 전체 `ReportDraft`를 작성한다 (schema_version `report-v1`). 응답의 `writing_guide`가 \
 섹션별로 다룰 내용, 최소 분량(min_chars), 문체 규칙을 정한다. 반드시 따른다(아래 작성 규칙 참고).
