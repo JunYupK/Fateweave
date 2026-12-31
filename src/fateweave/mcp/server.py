@@ -52,7 +52,7 @@ Fateweave는 전통 명리(myeongri) 해석으로 결혼 사주(individual), 커
 작업 순서 (workflow):
 1. `prepare_analysis`를 호출한다 (`couple`만 profile 2개, 나머지는 1개). `yearly`는 볼 연도를 \
 `target_year`로 넘긴다. 사용자가 연도를 말하지 않으면 생략한다(10~12월에는 다음 해, 그 밖에는 \
-올해). 응답의 `analysis_id`, `facts`, `evidence_catalog`, `missing_data`만 근거로 쓴다.
+올해). 응답의 `analysis_id`, `facts`, `evidence_catalog`, `assessments`, `missing_data`만 근거로 쓴다.
 2. 전체 `ReportDraft`를 작성한다 (schema_version `report-v1`). 응답의 `writing_guide`가 \
 섹션별로 다룰 내용, 최소 분량(min_chars), 문체 규칙을 정한다. 반드시 따른다.
    - individual 필수 sections: {_sections("individual")}
@@ -83,12 +83,12 @@ SPOUSE_STAR를 각각 인용하는 claim이 필요하다. 한계는 `caveats`에
 병명·약 이름은 쓰지 않는다. 연애와 결혼(love_marriage)은 성향·매력·맞는 배우자·인연이 강해지는 \
 10년 구간까지 쓰고, 결혼 시기 연도는 쓰지 않고 결혼 리포트를 권한다.
    - 신년운세(yearly): 한 해와 달마다의 재물·일·건강·연애 표시(기회·보통·주의, 건강은 \
-안정·보통·주의)는 `assessments.year_luck`의 값을 그대로 쓴다. 다르게 쓰면 `MONTH_MARK_MISMATCH`가 된다. 주제별 \
-섹션에서는 '기회인 달', '주의할 달'로 부르고, 없으면 '두드러진 달이 없다'고 쓴다. '1월'은 그 해 1월\
-(아직 지난해 기운), 마지막 달은 '다음 해 1월'이다. monthly에 열두 달이 다 없으면 \
-`MONTHS_MISSING`이 된다. 저장된 리포트에는 서버가 월별 표를 붙인다. YEAR_LUCK, MONTH_LUCK, TEN_GOD_DISTRIBUTION을 \
-각각 인용하고, 건강 문장과 `caveats`는 general과 같은 규칙을 따른다. 투자 상품이나 수술 날짜를 \
-권하지 않는다.
+안정·보통·주의)는 `assessments.year_luck`의 값을 그대로 쓴다. 다르게 쓰면 \
+`MONTH_MARK_MISMATCH`가 된다. 주제별 섹션에서는 '기회인 달', '주의할 달'로 부르고, 없으면 \
+'두드러진 달이 없다'고 쓴다. '1월'은 그 해 1월(아직 지난해 기운), 마지막 달은 '다음 해 1월'이다. \
+monthly에 열두 달이 다 없으면 `MONTHS_MISSING`이 된다. 저장된 리포트에는 서버가 월별 표를 붙인다. \
+YEAR_LUCK, MONTH_LUCK, TEN_GOD_DISTRIBUTION을 각각 인용하고, 건강 문장과 `caveats`는 general과 \
+같은 규칙을 따른다. 투자 상품이나 수술 날짜를 권하지 않는다.
    - kind `computed` claim은 `evidence_catalog`의 evidence ID(`evidence_ids`)를 인용하고, \
 `computed_values`에 해당 evidence `operands`의 값을 그대로 적는다 (한자·한글 표기 모두 허용).
    - draft에는 `evidence_catalog`의 evidence ID를 인용하는 kind `computed` claim이 최소 1개 \
