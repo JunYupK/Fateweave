@@ -1,5 +1,6 @@
 """Remote MCP tools over real Streamable HTTP JSON-RPC (initialize, tools/list, tools/call)."""
 
+import json
 import uuid
 from datetime import date
 
@@ -8,6 +9,7 @@ from mcp_http import MCPClient, running_app, services_for
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from fateweave.domain.question import TOPICS
 from fateweave.domain.validation import REQUIRED_SECTIONS
 from fateweave.models.facts import PreparedAnalysis
 from fateweave.storage.db import make_sessionmaker
@@ -52,7 +54,16 @@ async def test_tools_list_exposes_exact_five_tools():
     assert set(by_name) == FIVE_TOOLS
     params = {name: set(t["inputSchema"]["properties"]) for name, t in by_name.items()}
     assert params == {
-        "prepare_analysis": {"mode", "profiles", "horizon_years", "target_year"},
+        "prepare_analysis": {
+            "mode",
+            "profiles",
+            "horizon_years",
+            "target_year",
+            "topic",
+            "question",
+            "report_id",
+            "person",
+        },
         "finalize_report": {"analysis_id", "draft", "idempotency_key"},
         "get_report": {"report_id", "version", "format"},
         "list_reports": {"mode", "limit"},
@@ -101,7 +112,20 @@ async def test_tools_list_exposes_exact_five_tools():
         "general 리포트가 FINALIZED되면",
     ):
         assert needle in instructions, needle
-    assert "yearly" in str(prepare_modes)
+    assert "yearly" in str(prepare_modes) and "question" in str(prepare_modes)
+    assert by_name["prepare_analysis"]["inputSchema"]["required"] == ["mode"]
+    description = by_name["prepare_analysis"]["description"]
+    for topic in TOPICS:
+        assert topic in instructions and topic in description, topic
+    for section in REQUIRED_SECTIONS["question"]:
+        assert section in instructions
+    for needle in ("생년월일을 다시 묻지 않는다", "109", "바로 답한다", "VERDICT_STATED"):
+        assert needle in instructions, needle
+    # Clients may cut long instructions: the steps come first, the writing details last.
+    details = instructions.index("## 작성 규칙")
+    for step in ("FINALIZED", "get_report", "idempotency_key", "report_id", "109"):
+        assert instructions.index(step) < details, step
+    assert details < 3000
     assert [p["name"] for p in prompts] == ["fateweave_report_workflow"]
 
 
@@ -167,6 +191,51 @@ async def test_authenticated_prepare_finalize_get_end_to_end(engine: AsyncEngine
         missing = await client.call_tool("get_report", {"report_id": str(uuid.uuid4())})
         assert missing["isError"] is True
         assert missing["content"][0]["text"] == "REPORT_NOT_FOUND: no such report or version"
+
+
+async def test_question_asked_from_a_saved_report(engine: AsyncEngine):
+    services = services_for(make_sessionmaker(engine), clock=_clock)
+    async with running_app(services) as http:
+        client = MCPClient(http)
+        await client.initialize()
+
+        async def save(prepared: PreparedAnalysis) -> str:
+            args = {
+                "analysis_id": str(prepared.analysis_id),
+                "draft": valid_draft(prepared).model_dump(mode="json"),
+                "idempotency_key": f"k-{prepared.analysis_id}",
+            }
+            final = (await client.call_tool("finalize_report", args))["structuredContent"]
+            assert final["status"] == "FINALIZED", final
+            return final["report_id"]
+
+        source = await save(await _prepare(client))
+        ask = {
+            "mode": "question",
+            "topic": "job_change",
+            "question": "올해 이직해도 될까?",
+            "report_id": source,
+        }
+        result = await client.call_tool("prepare_analysis", ask)
+        assert result.get("isError") is not True, result
+        assert "1990-05-15" not in json.dumps(result["structuredContent"]["inquiry"])
+        answer = await save(PreparedAnalysis.model_validate(result["structuredContent"]))
+        view = (await client.call_tool("get_report", {"report_id": answer}))["structuredContent"]
+        assert view["content"].startswith("# 올해 이직해도 될까?")
+        assert (view["question"], view["source_report_id"]) == ("올해 이직해도 될까?", source)
+        listed = await client.call_tool("list_reports", {"mode": "question"})
+        (row,) = listed["structuredContent"]["result"]
+        assert (row["report_id"], row["question"]) == (answer, "올해 이직해도 될까?")
+
+        for change in ({"question": "가" * 201}, {"question": " "}, {"question": None}):
+            bad = await client.call_tool("prepare_analysis", {**ask, **change})
+            assert bad["isError"] is True
+            message = bad["content"][0]["text"]
+            assert message.startswith("INVALID_INPUT: ") and "가" not in message
+        other = await client.call_tool(
+            "prepare_analysis", {"mode": "individual", "profiles": [PROFILE], "topic": "slump"}
+        )
+        assert other["content"][0]["text"].startswith("INVALID_INPUT: ")
 
 
 async def test_stopped_after_prepare_is_not_saved(engine: AsyncEngine):
