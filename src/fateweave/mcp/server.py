@@ -45,17 +45,20 @@ def _sections(mode: str) -> str:
 
 
 WORKFLOW_KO = f"""\
-Fateweave는 전통 명리(myeongri) 해석으로 결혼 사주(individual)와 커플 궁합(couple) 리포트를 \
-만듭니다. 이것은 전통 해석이지 예측(prediction)이나 검증된 확률이 아닙니다.
+Fateweave는 전통 명리(myeongri) 해석으로 결혼 사주(individual), 커플 궁합(couple), 종합 \
+사주(general), 신년운세(yearly) 리포트를 만듭니다. \
+이것은 전통 해석이지 예측(prediction)이나 검증된 확률이 아닙니다.
 
 작업 순서 (workflow):
-1. `prepare_analysis`를 호출한다 (mode=`individual`은 profile 1개, `couple`은 2개). \
-응답의 `analysis_id`, `facts`, `evidence_catalog`, `missing_data`만 근거로 쓴다.
+1. `prepare_analysis`를 호출한다 (`couple`만 profile 2개, 나머지는 1개). `yearly`는 볼 연도를 \
+`target_year`로 넘긴다. 사용자가 연도를 말하지 않으면 생략한다(10~12월에는 다음 해, 그 밖에는 \
+올해). 응답의 `analysis_id`, `facts`, `evidence_catalog`, `missing_data`만 근거로 쓴다.
 2. 전체 `ReportDraft`를 작성한다 (schema_version `report-v1`). 응답의 `writing_guide`가 \
 섹션별로 다룰 내용, 최소 분량(min_chars), 문체 규칙을 정한다. 반드시 따른다.
    - individual 필수 sections: {_sections("individual")}
    - couple 필수 sections: {_sections("couple")}
    - general 필수 sections: {_sections("general")} (mode `general` = 종합 사주, profile 1개)
+   - yearly 필수 sections: {_sections("yearly")} (mode `yearly` = 신년운세, profile 1개)
    - 섹션이 `min_chars`보다 짧으면 `SECTION_TOO_SHORT`, 한자가 섹션의 1%를 넘으면 \
 `HANJA_HEAVY`가 된다. 명리 용어(십성·간지·12운성·신살 이름 등)는 쓰지 않고 \
 `writing_guide.plain_terms`의 뜻으로 쓴다. '천간 무토가 상관이라' 대신 '겉으로 드러나는 \
@@ -79,6 +82,13 @@ SPOUSE_STAR를 각각 인용하는 claim이 필요하다. 한계는 `caveats`에
 `MISSING_CAVEATS`). 건강은 전통 체질론이며 진단이 아니라는 문장과 의료진 상담 문장을 넣고 \
 병명·약 이름은 쓰지 않는다. 연애와 결혼(love_marriage)은 성향·매력·맞는 배우자·인연이 강해지는 \
 10년 구간까지 쓰고, 결혼 시기 연도는 쓰지 않고 결혼 리포트를 권한다.
+   - 신년운세(yearly): 한 해와 달마다의 재물·일·건강·연애 표시(기회·보통·주의, 건강은 \
+안정·보통·주의)는 `assessments.year_luck`의 값을 그대로 쓴다. 다르게 쓰면 `MONTH_MARK_MISMATCH`가 된다. 주제별 \
+섹션에서는 '기회인 달', '주의할 달'로 부르고, 없으면 '두드러진 달이 없다'고 쓴다. '1월'은 그 해 1월\
+(아직 지난해 기운), 마지막 달은 '다음 해 1월'이다. monthly에 열두 달이 다 없으면 \
+`MONTHS_MISSING`이 된다. 저장된 리포트에는 서버가 월별 표를 붙인다. YEAR_LUCK, MONTH_LUCK, TEN_GOD_DISTRIBUTION을 \
+각각 인용하고, 건강 문장과 `caveats`는 general과 같은 규칙을 따른다. 투자 상품이나 수술 날짜를 \
+권하지 않는다.
    - kind `computed` claim은 `evidence_catalog`의 evidence ID(`evidence_ids`)를 인용하고, \
 `computed_values`에 해당 evidence `operands`의 값을 그대로 적는다 (한자·한글 표기 모두 허용).
    - draft에는 `evidence_catalog`의 evidence ID를 인용하는 kind `computed` claim이 최소 1개 \
@@ -86,12 +96,13 @@ SPOUSE_STAR를 각각 인용하는 claim이 필요하다. 한계는 `caveats`에
 `VALIDATION_FAILED`가 된다.
    - 해석적 판단은 kind `interpretation` claim으로 분리하고 evidence ID를 인용한다.
    - 결혼 확률·퍼센트(probability)나 O/X 판정을 절대 쓰지 않는다. 출생 시각 미상이나 \
-경계(boundary) 불확실성은 limitations와 caveats에 한 번 밝힌다 (general은 caveats에만).
+경계(boundary) 불확실성은 limitations와 caveats에 한 번 밝힌다 (general과 yearly는 caveats에만).
 3. 새 `idempotency_key`(예: UUID)로 `finalize_report`를 호출한다. 같은 draft를 재시도할 때만 \
 같은 키를 다시 쓴다.
 4. 응답 `status`가 `FINALIZED`일 때에만 사용자에게 "저장되었다"고 말하고 `report_id`를 알려준다. \
 그 전에는 저장되었다고 말하지 않는다. individual 리포트가 FINALIZED되면, 같은 생년월일로 \
-종합 사주(mode `general`)도 볼지 사용자에게 한 번 제안한다.
+종합 사주(mode `general`)도 볼지 사용자에게 한 번 제안한다. general 리포트가 FINALIZED되면 \
+신년운세(mode `yearly`)도 볼지 한 번 제안한다. 이미 제안했거나 본 것은 다시 권하지 않는다.
 5. `VALIDATION_FAILED`이면 `validation_errors`를 보고 draft를 고쳐 새 `idempotency_key`로 \
 다시 `finalize_report`를 호출한다. `REPORT_CONFLICT`/`IDEMPOTENCY_CONFLICT`는 이미 저장된 \
 리포트가 있다는 뜻이니 `get_report`/`list_reports`로 확인한다.
@@ -141,14 +152,16 @@ def create_mcp_server(services: ServiceContainer) -> MCPServer:
         mode: Mode,
         profiles: list[BirthProfileInput],
         horizon_years: int = 10,
+        target_year: int | None = None,
     ) -> PreparedAnalysis:
         """Compute the chart(s) and evidence catalog; store a PREPARED snapshot (not a report).
 
         Call first. Write the full ReportDraft only from the returned facts/evidence_catalog.
+        target_year is only for mode "yearly" (default: next year from October, else this year).
         """
         return await _guard(
             "prepare_analysis",
-            services.analysis.prepare_analysis(mode, profiles, horizon_years),
+            services.analysis.prepare_analysis(mode, profiles, horizon_years, target_year),
         )
 
     @server.tool(

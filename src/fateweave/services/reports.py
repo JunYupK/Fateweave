@@ -9,8 +9,8 @@ import json
 import logging
 import re
 import uuid
-from datetime import UTC, datetime
-from typing import Any, Literal
+from datetime import UTC, date, datetime
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from fateweave.domain.guide import required_sections, section_labels
 from fateweave.domain.rules import evidence_digest
 from fateweave.domain.validation import PROBABILITY_PATTERNS, validate_report
+from fateweave.domain.yearly import TOPIC_KO, TOPICS, mark_ko
 from fateweave.models.facts import Mode, PreparedAnalysis
 from fateweave.models.reports import ReportDraft, ValidationError
 from fateweave.services.analysis import AnalysisError, prepared_from_row
@@ -89,6 +90,7 @@ class ReportView(BaseModel):
     format: Literal["markdown", "json"]
     content: str | dict[str, Any]
     report_type: str
+    target_year: int | None = None  # yearly reports only
     analysis_id: uuid.UUID
     created_at: datetime
     manse_version: str
@@ -106,6 +108,7 @@ class ReportSummary(BaseModel):
     report_id: uuid.UUID
     latest_version: int
     report_type: str
+    target_year: int | None = None  # yearly reports only
     aliases: list[str | None]
     created_at: datetime
 
@@ -115,6 +118,38 @@ def payload_hash(draft: ReportDraft) -> str:
         draft.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _target_year(mode: str, start_year: int) -> int | None:
+    """The year a yearly report is about (None for the other modes)."""
+    return start_year if mode == "yearly" else None
+
+
+def _title(prepared: PreparedAnalysis, report_type: str) -> str:
+    if report_type == "yearly":
+        return f"{prepared.start_year}년 신년운세 리포트"
+    return _TITLES[report_type]
+
+
+def _month_table(block: dict[str, Any]) -> list[str]:
+    """The server's month marks, printed after the monthly section of a yearly report."""
+
+    def day(iso: str) -> str:
+        d = date.fromisoformat(iso)
+        return f"{d.month}월 {d.day}일"
+
+    lines = [
+        "",
+        "### 월별 표시 (서버 계산)",
+        "",
+        f"| 달 | 기간 | {' | '.join(TOPIC_KO[t] for t in TOPICS)} |",
+        "|---|---|---|---|---|---|",
+    ]
+    for m in block["months"]:
+        label = f"{m['label']} (아직 지난해 기운)" if m["prelude"] else m["label"]
+        marks = " | ".join(mark_ko(t, m["marks"][t]) for t in TOPICS)
+        lines.append(f"| {label} | {day(m['starts'])}~{day(m['ends'])} | {marks} |")
+    return lines
 
 
 def _bullets(items: list[str]) -> list[str]:
@@ -133,7 +168,7 @@ def render_markdown_v1(
     required = required_sections(draft.report_type, prepared.rule_version)
     extras = sorted(k for k in draft.sections if k not in required)
     lines = [
-        f"# {_TITLES[draft.report_type]}",
+        f"# {_title(prepared, draft.report_type)}",
         "",
         f"- report_id: {report_id}",
         f"- version: {version}",
@@ -158,6 +193,8 @@ def render_markdown_v1(
         label = _SECTION_LABELS.get(key)
         heading = f"{label} ({key})" if label else key
         lines += ["", f"## {heading}", "", draft.sections[key].strip()]
+        if draft.report_type == "yearly" and key == "monthly":
+            lines += _month_table(prepared.assessments["year_luck"])
 
     lines += ["", "## 주장 목록 (claims)", ""]
     if draft.claims:
@@ -348,6 +385,7 @@ class ReportService:
             format=format,
             content=content,
             report_type=row.report_type,
+            target_year=_target_year(prepared.mode, prepared.start_year),
             analysis_id=row.analysis_id,
             created_at=row.created_at,
             manse_version=prepared.policy_version,
@@ -368,16 +406,19 @@ class ReportService:
             raise ReportError("INVALID_INPUT", f"limit must be 1..{MAX_LIST_LIMIT}")
         if not 1 <= limit <= MAX_LIST_LIMIT:
             raise ReportError("INVALID_INPUT", f"limit must be 1..{MAX_LIST_LIMIT}")
-        if mode not in (None, "individual", "couple", "general"):
-            raise ReportError("INVALID_INPUT", "mode must be 'individual' or 'couple'")
+        if mode is not None and mode not in get_args(Mode):
+            raise ReportError("INVALID_INPUT", f"mode must be one of {', '.join(get_args(Mode))}")
         try:
             async with self._sessionmaker() as session:
                 repo = AnalysisRepository(session)
                 rows = await repo.list_reports(limit=limit, mode=mode)
                 participants: dict[uuid.UUID, list[uuid.UUID]] = {}
+                years: dict[uuid.UUID, int | None] = {}
                 for row in rows:
                     run = await repo.get_run(row.analysis_id)
                     participants[row.analysis_id] = list(run.participant_ids) if run else []
+                    if run:
+                        years[row.analysis_id] = _target_year(run.mode, run.snapshot["start_year"])
                 aliases = await repo.participant_aliases(participants)
         except (SQLAlchemyError, OSError) as exc:
             log.error("listing reports failed: %s", type(exc).__name__)
@@ -387,6 +428,7 @@ class ReportService:
                 report_id=r.report_id,
                 latest_version=r.version,
                 report_type=r.report_type,
+                target_year=years.get(r.analysis_id),
                 aliases=aliases.get(r.analysis_id, []),
                 created_at=r.created_at,
             )

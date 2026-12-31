@@ -2,12 +2,16 @@
 
 import uuid
 from datetime import date
-from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from fateweave.domain.guide import GENERAL_REQUIRED_CITATIONS, SECTIONS, TIMING_RULES
-from fateweave.models.facts import PreparedAnalysis
+from fateweave.domain.guide import (
+    GENERAL_REQUIRED_CITATIONS,
+    SECTIONS,
+    TIMING_RULES,
+    YEARLY_REQUIRED_CITATIONS,
+)
+from fateweave.models.facts import Mode, PreparedAnalysis
 from fateweave.models.inputs import BirthProfileInput
 from fateweave.models.reports import Claim, ReportDraft
 from fateweave.services.analysis import AnalysisService
@@ -25,6 +29,10 @@ def full_sections(mode: str) -> dict[str, str]:
     }
     if mode == "general":
         sections["health"] = f"{HEALTH_DISCLAIMER} {sections['health']}"
+    if mode == "yearly":
+        sections["year_health"] = f"{HEALTH_DISCLAIMER} {sections['year_health']}"
+        months = [*(f"{m}월" for m in range(1, 13)), "다음 해 1월"]
+        sections["monthly"] += "\n\n" + "\n".join(f"{m}: 차분한 달이다." for m in months)
     return sections
 
 
@@ -63,8 +71,9 @@ def valid_draft(prepared: PreparedAnalysis, **overrides) -> ReportDraft:
                 statement="궁합 지수는 서버가 계산한 해석 지수다.",
             )
         )
-    if prepared.mode == "general":
-        for group in GENERAL_REQUIRED_CITATIONS:
+    citations = {"general": GENERAL_REQUIRED_CITATIONS, "yearly": YEARLY_REQUIRED_CITATIONS}
+    if prepared.mode in citations:
+        for group in citations[prepared.mode]:
             item = next(e for e in prepared.evidence_catalog if e.rule_code in group)
             claims.append(
                 Claim(
@@ -106,7 +115,7 @@ def invalid_draft(prepared: PreparedAnalysis) -> ReportDraft:
 
 async def run_deterministic_e2e(
     engine: AsyncEngine,
-    mode: Literal["individual", "couple"],
+    mode: Mode,
     prepared_births: list[BirthProfileInput],
 ) -> uuid.UUID:
     """prepare -> valid fake structured draft -> finalize -> get; no LLM, no network.

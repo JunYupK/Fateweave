@@ -52,7 +52,7 @@ async def test_tools_list_exposes_exact_five_tools():
     assert set(by_name) == FIVE_TOOLS
     params = {name: set(t["inputSchema"]["properties"]) for name, t in by_name.items()}
     assert params == {
-        "prepare_analysis": {"mode", "profiles", "horizon_years"},
+        "prepare_analysis": {"mode", "profiles", "horizon_years", "target_year"},
         "finalize_report": {"analysis_id", "draft", "idempotency_key"},
         "get_report": {"report_id", "version", "format"},
         "list_reports": {"mode", "limit"},
@@ -90,6 +90,18 @@ async def test_tools_list_exposes_exact_five_tools():
     prepare_modes = by_name["prepare_analysis"]["inputSchema"]["properties"]["mode"]
     assert "general" in str(prepare_modes)
     assert "general" in str(by_name["list_reports"]["inputSchema"]["properties"]["mode"])
+    for section in REQUIRED_SECTIONS["yearly"]:
+        assert section in instructions
+    for needle in (
+        "yearly 필수 sections",
+        "신년운세",
+        "target_year",
+        "MONTH_MARK_MISMATCH",
+        "MONTHS_MISSING",
+        "general 리포트가 FINALIZED되면",
+    ):
+        assert needle in instructions, needle
+    assert "yearly" in str(prepare_modes)
     assert [p["name"] for p in prompts] == ["fateweave_report_workflow"]
 
 
