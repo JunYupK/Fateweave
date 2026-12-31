@@ -31,7 +31,7 @@ with a new policy version):
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from importlib import resources
 
 import korean_saju
@@ -112,6 +112,14 @@ def _load_source() -> _CachedSolarTerms:
 
 
 _SOURCE = _load_source()
+
+
+def term_date(year: int, name: str) -> date:
+    """KST calendar date of a solar term (e.g. 입춘), from the same source as the pillars."""
+    term = _SOURCE.get(year, name)
+    if term is None:
+        raise ValueError(f"no solar term {name!r} in {year}")
+    return (term.datetime + _KST_OFFSET).date()
 
 Key = tuple[str, str, str, str | None]  # year, month, day, hour pillars
 
