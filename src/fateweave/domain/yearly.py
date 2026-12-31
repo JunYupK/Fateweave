@@ -23,6 +23,7 @@ from fateweave.domain.manse import term_date
 from fateweave.domain.rules import _Draft, _rules_ref, build_evidence
 from fateweave.models.facts import ChartSnapshot, Evidence
 
+Rule = Callable[[ChartSnapshot], list[_Draft]]
 YEAR_LUCK_VERSION = "year-luck-v1"
 TOPICS = ("money", "work", "health", "love")
 TOPIC_KO = {"money": "재물", "work": "일", "health": "건강", "love": "연애"}
@@ -95,6 +96,17 @@ def luck_months(target_year: int) -> list[dict[str, Any]]:
             "prelude": i == 0,
         }
         for i, (pillar, start, end) in enumerate(zip(pillars, starts, ends, strict=True))
+    ]
+
+
+def rolling_months(today: date) -> list[dict[str, Any]]:
+    """The month (절입 to 절입) that contains `today` and the eleven after it."""
+    rows = [r for y in range(today.year - 1, today.year + 2) for r in luck_months(y)[1:]]
+    iso = today.isoformat()
+    first = next(i for i, r in enumerate(rows) if r["starts"] <= iso <= r["ends"])
+    return [
+        {**r, "index": i, "label": f"{r['year']}년 {r['month']}월"}
+        for i, r in enumerate(rows[first : first + 12])
     ]
 
 
@@ -290,9 +302,9 @@ def _year_luck_rule(chart: ChartSnapshot, target_year: int) -> list[_Draft]:
     ]
 
 
-def _month_luck_rule(chart: ChartSnapshot, target_year: int) -> list[_Draft]:
+def _month_luck_drafts(chart: ChartSnapshot, rows: list[dict[str, Any]]) -> list[_Draft]:
     drafts = []
-    for row in luck_months(target_year):
+    for row in rows:
         scored = marks(chart, row["pillar"])
         note = ", 아직 지난해 기운" if row["prelude"] else ""
         drafts.append(
@@ -329,17 +341,22 @@ def _samjae_rule(chart: ChartSnapshot, target_year: int) -> list[_Draft]:
     ]
 
 
-def build_yearly_evidence(chart: ChartSnapshot, target_year: int) -> list[Evidence]:
-    def for_year(
-        rule: Callable[[ChartSnapshot, int], list[_Draft]],
-    ) -> Callable[[ChartSnapshot], list[_Draft]]:
-        return lambda c: rule(c, target_year)
+def month_luck_rule(rows: list[dict[str, Any]]) -> Rule:
+    """MONTH_LUCK for the given months (`luck_months` or `rolling_months`)."""
+    return lambda chart: _month_luck_drafts(chart, rows)
 
+
+def year_luck_rule(years: list[int]) -> Rule:
+    """YEAR_LUCK for each year."""
+    return lambda chart: [d for y in years for d in _year_luck_rule(chart, y)]
+
+
+def build_yearly_evidence(chart: ChartSnapshot, target_year: int) -> list[Evidence]:
     rules = {
         **{code: rule for code, rule in GENERAL_RULES.items() if code not in _NOT_IN_YEARLY},
-        "YEAR_LUCK": for_year(_year_luck_rule),
-        "MONTH_LUCK": for_year(_month_luck_rule),
-        "SAMJAE": for_year(_samjae_rule),
+        "YEAR_LUCK": year_luck_rule([target_year]),
+        "MONTH_LUCK": month_luck_rule(luck_months(target_year)),
+        "SAMJAE": lambda c: _samjae_rule(c, target_year),
     }
     return build_evidence(chart, "self", rules, tuple(rules))
 
@@ -348,23 +365,49 @@ def _mark_codes(operands: dict[str, Any]) -> dict[str, str]:
     return {topic: operands["marks"][topic]["mark"] for topic in TOPICS}
 
 
+def _month_items(catalog: list[Evidence]) -> list[dict[str, Any]]:
+    keys = ("index", "year", "month", "label", "starts", "ends", "prelude")
+    return [
+        {
+            **{k: e.operands[k] for k in keys},
+            "evidence_id": e.id,
+            "marks": _mark_codes(e.operands),
+        }
+        for e in catalog
+        if e.rule_code == "MONTH_LUCK"
+    ]
+
+
+def month_luck_block(catalog: list[Evidence], today: date) -> dict[str, Any]:
+    """`assessments.month_luck` of a question: twelve months from today and their years.
+
+    `target_year` is the calendar year of asking ("올해") and `marks` are that year's."""
+    years = [
+        {"year": e.operands["year"], "marks": _mark_codes(e.operands), "evidence_id": e.id}
+        for e in catalog
+        if e.rule_code == "YEAR_LUCK"
+    ]
+    current = next(y for y in years if y["year"] == today.year)
+    return {
+        "scoring_version": YEAR_LUCK_VERSION,
+        "rolling": True,
+        "as_of": today.isoformat(),
+        "target_year": today.year,
+        "evidence_id": current["evidence_id"],
+        "marks": current["marks"],
+        "years": years,
+        "months": [{**m, "current": m["index"] == 0} for m in _month_items(catalog)],
+    }
+
+
 def year_luck_block(catalog: list[Evidence], target_year: int) -> dict[str, Any]:
     """`assessments.year_luck`: the marks of the catalog, which reports are checked against."""
     year = next(e for e in catalog if e.rule_code == "YEAR_LUCK")
-    keys = ("index", "year", "month", "label", "starts", "ends", "prelude")
     return {
         "scoring_version": YEAR_LUCK_VERSION,
         "target_year": target_year,
         "year_pillar": year.operands["year_pillar"],
         "evidence_id": year.id,
         "marks": _mark_codes(year.operands),
-        "months": [
-            {
-                **{k: e.operands[k] for k in keys},
-                "evidence_id": e.id,
-                "marks": _mark_codes(e.operands),
-            }
-            for e in catalog
-            if e.rule_code == "MONTH_LUCK"
-        ],
+        "months": _month_items(catalog),
     }

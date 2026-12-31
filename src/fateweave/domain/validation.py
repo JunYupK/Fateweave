@@ -23,6 +23,7 @@ from fateweave.domain.guide import (
 )
 from fateweave.domain.month_marks import mismatches, missing_months
 from fateweave.domain.plain import PLAIN_TERMS, jargon_limit, jargon_terms
+from fateweave.domain.question import TOPICS
 from fateweave.models.facts import Evidence, PreparedAnalysis
 from fateweave.models.reports import Claim, ReportDraft, ValidationError, ValidationResult
 
@@ -64,6 +65,10 @@ _NEGATION = re.compile(r"아니|아님|않|없|제외|빠지|빠진|빠져|빠�
 _YEAR_RANGE = re.compile(r"(?:19|20)\d{2}\s*(?:년\s*)?[~\-–]\s*(?:(?:19|20)\d{2}|\d{2})")
 _YEAR = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)(?!\s*년?\s*생)")  # not "1990년생"
 _SENTENCE = re.compile(r"(?<=[.!?。])\s+|\n")
+
+# question: words that settle the matter for the reader; a denial after them is fine.
+_VERDICT = re.compile(r"무조건|틀림없이|100\s*%")
+_DENIED = re.compile(r"아니|않|없|어렵|보다|말고")
 
 # general (rules-v6): the health section is a traditional constitution reading, never medicine.
 HEALTH_REFERRAL = re.compile(r"의료|병원|전문의|의사")
@@ -259,8 +264,8 @@ def _check_scores(
         errors.append(
             _err(
                 "UNSUPPORTED_CLAIM",
-                f"the couple report needs a computed claim citing {total.id} (COMPAT_SCORE) with "
-                "computed_values.score",
+                f"the {draft.report_type} report needs a computed claim citing {total.id} "
+                "(COMPAT_SCORE) with computed_values.score",
                 "claims",
             )
         )
@@ -424,6 +429,63 @@ def _check_yearly(
     return errors
 
 
+def _check_no_medicine(draft: ReportDraft) -> list[ValidationError]:
+    """An answer that shows health marks names no disease or treatment, except to send the
+    reader to a doctor."""
+    for key, text in draft.sections.items():
+        for sentence in _SENTENCE.split(text):
+            m = HEALTH_NAMED_CONDITIONS.search(sentence) or HEALTH_GENERIC_TERMS.search(sentence)
+            if m and not HEALTH_REFERRAL.search(sentence):
+                return [
+                    _err(
+                        "HEALTH_MEDICAL_CLAIM",
+                        f"the answer names a disease or treatment ({m[0]}); say only that a "
+                        "doctor (의료진) should be seen",
+                        f"sections.{key}",
+                    )
+                ]
+    return []
+
+
+def _check_question(
+    draft: ReportDraft,
+    catalog: dict[str, Evidence],
+    run: PreparedAnalysis,
+    texts: list[tuple[str, str]],
+) -> list[ValidationError]:
+    """Citations of the topic, caveats, no verdict, and agreement with the server's values."""
+    if run.inquiry is None:
+        return []
+    topic = TOPICS[run.inquiry.topic]
+    errors = _check_caveats(draft)
+    if topic.people == 2:  # the couple checks cover the citation of the score
+        errors += _check_scores(draft, catalog, texts)
+        errors += _check_candidate_years(catalog, texts)
+    else:
+        errors += _check_citations(draft, catalog, topic.citations)
+    for sentence in _SENTENCE.split(draft.sections.get("answer", "")):
+        m = _VERDICT.search(sentence)
+        if m and not _DENIED.search(sentence, m.end()):
+            errors.append(
+                _err(
+                    "VERDICT_STATED",
+                    f"the answer decides for the reader ({m[0]}); say which way looks better "
+                    "and on what condition",
+                    "sections.answer",
+                )
+            )
+            break
+    if "health" in topic.mark_topics:
+        errors += _check_no_medicine(draft)
+    if topic.mark_topics:
+        default = topic.mark_topics[0] if len(topic.mark_topics) == 1 else None
+        errors += [
+            _err("MONTH_MARK_MISMATCH", message, path)
+            for path, message in mismatches(texts, run.assessments["month_luck"], default)
+        ]
+    return errors
+
+
 def _cites_server_evidence(claim: Claim, catalog: dict[str, Evidence]) -> bool:
     return claim.kind == "computed" and any(eid in catalog for eid in claim.evidence_ids)
 
@@ -483,7 +545,7 @@ def validate_report(draft: ReportDraft, run: PreparedAnalysis) -> ValidationResu
             )
         )
 
-    timing_rule = TIMING_RULES[draft.report_type]
+    timing_rule = TIMING_RULES.get(draft.report_type)
     has_timing = any(e.rule_code == timing_rule for e in run.evidence_catalog)
     if (
         run.rule_version != "rules-v1"
@@ -514,6 +576,8 @@ def validate_report(draft: ReportDraft, run: PreparedAnalysis) -> ValidationResu
         errors.extend(_check_general(draft, catalog))
     if draft.report_type == "yearly" and run.mode == "yearly":
         errors.extend(_check_yearly(draft, catalog, run.assessments["year_luck"], texts))
+    if draft.report_type == "question" and run.mode == "question":
+        errors.extend(_check_question(draft, catalog, run, texts))
     if draft.report_type == "couple" and run.mode == "couple":
         errors.extend(_check_scores(draft, catalog, texts))
         errors.extend(_check_candidate_years(catalog, texts))

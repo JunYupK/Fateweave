@@ -19,10 +19,11 @@ from fateweave.domain.couple import build_couple_evidence
 from fateweave.domain.general import build_general_evidence
 from fateweave.domain.guide import writing_guide
 from fateweave.domain.manse import compute_chart
+from fateweave.domain.question import COUPLE_YEARS, TOPICS, build_question
 from fateweave.domain.rules import build_individual_evidence
 from fateweave.domain.yearly import build_yearly_evidence, year_luck_block
-from fateweave.models.facts import ChartSnapshot, Evidence, Mode, PreparedAnalysis
-from fateweave.models.inputs import BirthProfileInput
+from fateweave.models.facts import ChartSnapshot, Evidence, Inquiry, Mode, PreparedAnalysis
+from fateweave.models.inputs import BirthProfileInput, QuestionRequest
 from fateweave.storage.repository import AnalysisRepository, RunRow
 
 log = logging.getLogger(__name__)
@@ -33,6 +34,8 @@ _EXPECTED_PROFILES = {"individual": 1, "couple": 2, "general": 1, "yearly": 1}
 # default is next year.
 _YEARS_BACK, _YEARS_AHEAD = 1, 5
 _NEXT_YEAR_FROM_MONTH = 10
+_QUESTION_YEARS = 2  # the twelve months from today touch at most two years
+_NO_REPORT = ("REPORT_NOT_FOUND", "no such report")
 
 
 class AnalysisError(Exception):
@@ -117,17 +120,63 @@ class AnalysisService:
         self._sessionmaker = sessionmaker
         self._clock = clock
 
+    async def _stored_people(
+        self, report_id: uuid.UUID
+    ) -> list[tuple[uuid.UUID, BirthProfileInput]]:
+        """The people of a saved report, in order (A, B), with their stored birth input."""
+        try:
+            async with self._sessionmaker() as session:
+                repo = AnalysisRepository(session)
+                ids = await repo.report_participants(report_id)
+                births = await repo.birth_inputs(ids or [])
+        except (SQLAlchemyError, OSError) as exc:
+            log.error("loading report people failed: %s", type(exc).__name__)
+            raise AnalysisError("STORAGE_UNAVAILABLE", "the report could not be loaded") from exc
+        if not ids or any(i not in births for i in ids):
+            raise AnalysisError(*_NO_REPORT)
+        return [(i, BirthProfileInput(**births[i])) for i in ids]
+
+    async def _question_people(
+        self, inquiry: QuestionRequest, profiles: list[BirthProfileInput]
+    ) -> list[tuple[uuid.UUID, BirthProfileInput]]:
+        """The report's people the question is about; `profiles` must complete their number."""
+        needed = TOPICS[inquiry.topic].people
+        stored = await self._stored_people(inquiry.report_id) if inquiry.report_id else []
+        if inquiry.person is not None:
+            if len(stored) != 2:
+                raise AnalysisError(
+                    "INVALID_INPUT", "person is only for a report_id about two people"
+                )
+            stored = [stored["AB".index(inquiry.person)]]
+        elif len(stored) == 2 and needed == 1:
+            raise AnalysisError(
+                "INVALID_INPUT",
+                "the report is about two people: set person to A or B (whose question it is)",
+            )
+        if len(stored) + len(profiles) != needed:
+            raise AnalysisError(
+                "INVALID_INPUT",
+                f"topic {inquiry.topic} is about {needed} person(s); got {len(stored)} from the "
+                f"report and {len(profiles)} profile(s)",
+            )
+        return stored
+
     async def prepare_analysis(
         self,
         mode: Mode,
         profiles: list[BirthProfileInput],
         horizon_years: int = 10,
         target_year: int | None = None,
+        inquiry: QuestionRequest | None = None,
     ) -> PreparedAnalysis:
         expected = _EXPECTED_PROFILES.get(mode)
-        if expected is None:
+        if expected is None and mode != "question":
             raise AnalysisError("INVALID_INPUT", f"unknown mode: {mode!r}")
-        if len(profiles) != expected:
+        if (inquiry is not None) != (mode == "question"):
+            raise AnalysisError(
+                "INVALID_INPUT", "topic and question are required for, and only for, mode question"
+            )
+        if expected is not None and len(profiles) != expected:
             raise AnalysisError(
                 "INVALID_INPUT", f"{mode} analysis needs exactly {expected} profile(s)"
             )
@@ -140,9 +189,15 @@ class AnalysisService:
         start_year = today.year
         if (year := _target_year(mode, target_year, today)) is not None:
             start_year, horizon_years = year, 1
-        keys = ["A", "B"] if mode == "couple" else ["self"]
+        stored: list[tuple[uuid.UUID, BirthProfileInput]] = []
+        if inquiry is not None:
+            stored = await self._question_people(inquiry, profiles)
+            two = TOPICS[inquiry.topic].people == 2
+            horizon_years = COUPLE_YEARS if two else _QUESTION_YEARS
+        people = [*(birth for _, birth in stored), *profiles]
+        keys = ["A", "B"] if len(people) == 2 else ["self"]
         try:
-            normalized = [normalize_birth(p) for p in profiles]
+            normalized = [normalize_birth(p) for p in people]
             charts = [
                 compute_chart(n, sewoon_start_year=start_year, sewoon_years=horizon_years)
                 for n in normalized
@@ -156,9 +211,13 @@ class AnalysisService:
             ) from exc
 
         facts = dict(zip(keys, charts, strict=True))
+        catalog: list[Evidence]
         assessments: dict[str, Any] = {}
-        if mode == "individual":
-            catalog: list[Evidence] = build_individual_evidence(charts[0], "self")
+        versions = {} if inquiry is not None else scoring_versions(mode)
+        if inquiry is not None:
+            catalog, assessments, versions = build_question(inquiry.topic, charts, today)
+        elif mode == "individual":
+            catalog = build_individual_evidence(charts[0], "self")
         elif mode == "general":
             catalog = build_general_evidence(charts[0], "self")
         elif mode == "yearly":
@@ -182,16 +241,26 @@ class AnalysisService:
             rule_version=Settings.RULE_VERSION,
             horizon_years=horizon_years,
             start_year=start_year,
-            writing_guide=writing_guide(mode),
+            writing_guide=writing_guide(mode, inquiry.topic if inquiry else None),
             assessments=assessments,
-            scoring_versions=scoring_versions(mode),
+            scoring_versions=versions,
+            inquiry=inquiry
+            and Inquiry(
+                topic=inquiry.topic,
+                question=inquiry.question,
+                source_report_id=inquiry.report_id,
+            ),
         )
         snapshot = prepared.model_dump(mode="json", exclude={"analysis_id", "status"})
 
         try:
             async with self._sessionmaker() as session, session.begin():
                 repo = AnalysisRepository(session)
-                participant_ids = [
+                known = [pid for pid, _ in stored]
+                await repo.lock_people(known)
+                if len(await repo.birth_inputs(known)) != len(known):
+                    raise AnalysisError(*_NO_REPORT)  # deleted since it was read
+                participant_ids = known + [
                     await repo.add_profile(
                         birth_input=p.model_dump(mode="json"),
                         has_birth_time=p.birth_time is not None,

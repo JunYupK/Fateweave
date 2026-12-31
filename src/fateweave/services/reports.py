@@ -17,10 +17,11 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from fateweave.domain.guide import required_sections, section_labels
+from fateweave.domain.question import TOPICS as QUESTIONS
 from fateweave.domain.rules import evidence_digest
 from fateweave.domain.validation import PROBABILITY_PATTERNS, validate_report
 from fateweave.domain.yearly import TOPIC_KO, TOPICS, mark_ko
-from fateweave.models.facts import Mode, PreparedAnalysis
+from fateweave.models.facts import Inquiry, Mode, PreparedAnalysis
 from fateweave.models.reports import ReportDraft, ValidationError
 from fateweave.services.analysis import AnalysisError, prepared_from_row
 from fateweave.storage.repository import AnalysisRepository
@@ -91,6 +92,8 @@ class ReportView(BaseModel):
     content: str | dict[str, Any]
     report_type: str
     target_year: int | None = None  # yearly reports only
+    question: str | None = None  # question answers only, as asked
+    source_report_id: uuid.UUID | None = None  # the report the question was asked from
     analysis_id: uuid.UUID
     created_at: datetime
     manse_version: str
@@ -109,6 +112,8 @@ class ReportSummary(BaseModel):
     latest_version: int
     report_type: str
     target_year: int | None = None  # yearly reports only
+    question: str | None = None  # question answers only, as asked
+    source_report_id: uuid.UUID | None = None  # the report the question was asked from
     aliases: list[str | None]
     created_at: datetime
 
@@ -125,31 +130,62 @@ def _target_year(mode: str, start_year: int) -> int | None:
     return start_year if mode == "yearly" else None
 
 
+def _asked(inquiry: Inquiry | None) -> dict[str, Any]:
+    """The question fields of a view or summary (empty for the other modes)."""
+    if inquiry is None:
+        return {}
+    return {"question": inquiry.question, "source_report_id": inquiry.source_report_id}
+
+
+def _heading_text(text: str) -> str:
+    """A stored question (one line) as heading text: Markdown and HTML in it stay literal."""
+    return re.sub(r"([\\`*_#\[\]<>|~])", r"\\\1", text)
+
+
 def _title(prepared: PreparedAnalysis, report_type: str) -> str:
+    if prepared.inquiry is not None:
+        return _heading_text(prepared.inquiry.question)
     if report_type == "yearly":
         return f"{prepared.start_year}년 신년운세 리포트"
     return _TITLES[report_type]
 
 
-def _month_table(block: dict[str, Any]) -> list[str]:
-    """The server's month marks, printed after the monthly section of a yearly report."""
+def _mark_rows(rows: list[tuple[str, dict[str, Any]]], topics: tuple[str, ...]) -> list[str]:
+    """A table of (label, month) rows with the marks of `topics`."""
 
     def day(iso: str) -> str:
         d = date.fromisoformat(iso)
         return f"{d.month}월 {d.day}일"
 
-    lines = [
-        "",
-        "### 월별 표시 (서버 계산)",
-        "",
-        f"| 달 | 기간 | {' | '.join(TOPIC_KO[t] for t in TOPICS)} |",
-        "|---|---|---|---|---|---|",
-    ]
-    for m in block["months"]:
-        label = f"{m['label']} (아직 지난해 기운)" if m["prelude"] else m["label"]
-        marks = " | ".join(mark_ko(t, m["marks"][t]) for t in TOPICS)
+    lines = [f"| 달 | 기간 | {' | '.join(TOPIC_KO[t] for t in topics)} |", "|---" * len(topics)]
+    lines[1] = "|---|---" + lines[1] + "|"
+    for label, m in rows:
+        marks = " | ".join(mark_ko(t, m["marks"][t]) for t in topics)
         lines.append(f"| {label} | {day(m['starts'])}~{day(m['ends'])} | {marks} |")
     return lines
+
+
+def _month_table(block: dict[str, Any]) -> list[str]:
+    """The server's month marks, printed after the monthly section of a yearly report."""
+    rows = [
+        (f"{m['label']} (아직 지난해 기운)" if m["prelude"] else m["label"], m)
+        for m in block["months"]
+    ]
+    return ["", "### 월별 표시 (서버 계산)", "", *_mark_rows(rows, TOPICS)]
+
+
+def _question_table(block: dict[str, Any], topics: tuple[str, ...]) -> list[str]:
+    """Twelve months from the day of asking, for the question's topics only."""
+    asked = date.fromisoformat(block["as_of"])
+    rows = [(f"{m['label']} (이번 달)" if m["current"] else m["label"], m) for m in block["months"]]
+    return [
+        "",
+        "### 앞으로 12개월 (서버 계산)",
+        "",
+        f"{asked.year}년 {asked.month}월 {asked.day}일에 물은 때를 기준으로 한다.",
+        "",
+        *_mark_rows(rows, topics),
+    ]
 
 
 def _bullets(items: list[str]) -> list[str]:
@@ -195,6 +231,9 @@ def render_markdown_v1(
         lines += ["", f"## {heading}", "", draft.sections[key].strip()]
         if draft.report_type == "yearly" and key == "monthly":
             lines += _month_table(prepared.assessments["year_luck"])
+        if prepared.inquiry is not None and key == "reasons":
+            if marks := QUESTIONS[prepared.inquiry.topic].mark_topics:
+                lines += _question_table(prepared.assessments["month_luck"], marks)
 
     lines += ["", "## 주장 목록 (claims)", ""]
     if draft.claims:
@@ -386,6 +425,7 @@ class ReportService:
             content=content,
             report_type=row.report_type,
             target_year=_target_year(prepared.mode, prepared.start_year),
+            **_asked(prepared.inquiry),
             analysis_id=row.analysis_id,
             created_at=row.created_at,
             manse_version=prepared.policy_version,
@@ -399,9 +439,7 @@ class ReportService:
             alternatives=details,
         )
 
-    async def list_reports(
-        self, mode: Mode | None = None, limit: int = 20
-    ) -> list[ReportSummary]:
+    async def list_reports(self, mode: Mode | None = None, limit: int = 20) -> list[ReportSummary]:
         if isinstance(limit, bool) or not isinstance(limit, int):
             raise ReportError("INVALID_INPUT", f"limit must be 1..{MAX_LIST_LIMIT}")
         if not 1 <= limit <= MAX_LIST_LIMIT:
@@ -414,11 +452,14 @@ class ReportService:
                 rows = await repo.list_reports(limit=limit, mode=mode)
                 participants: dict[uuid.UUID, list[uuid.UUID]] = {}
                 years: dict[uuid.UUID, int | None] = {}
+                asked: dict[uuid.UUID, dict[str, Any]] = {}
                 for row in rows:
                     run = await repo.get_run(row.analysis_id)
                     participants[row.analysis_id] = list(run.participant_ids) if run else []
                     if run:
                         years[row.analysis_id] = _target_year(run.mode, run.snapshot["start_year"])
+                        inquiry = run.snapshot.get("inquiry")
+                        asked[row.analysis_id] = _asked(Inquiry(**inquiry) if inquiry else None)
                 aliases = await repo.participant_aliases(participants)
         except (SQLAlchemyError, OSError) as exc:
             log.error("listing reports failed: %s", type(exc).__name__)
@@ -429,6 +470,7 @@ class ReportService:
                 latest_version=r.version,
                 report_type=r.report_type,
                 target_year=years.get(r.analysis_id),
+                **asked.get(r.analysis_id, {}),
                 aliases=aliases.get(r.analysis_id, []),
                 created_at=r.created_at,
             )

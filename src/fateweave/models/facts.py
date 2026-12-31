@@ -7,7 +7,19 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, computed_field
 
-Mode = Literal["individual", "couple", "general", "yearly"]
+from fateweave.models.inputs import TopicKey
+
+Mode = Literal["individual", "couple", "general", "yearly", "question"]
+
+
+class Inquiry(BaseModel):
+    """What a `question` analysis was asked, and the report it was asked from."""
+
+    model_config = ConfigDict(frozen=True)
+
+    topic: TopicKey
+    question: str
+    source_report_id: UUID | None = None
 
 
 class ChartWarning(BaseModel):
@@ -141,4 +153,5 @@ class PreparedAnalysis(BaseModel):
     # the scores (compat_score, timing_score). Empty for analyses prepared before rules-v5.
     assessments: dict[str, Any] = {}
     scoring_versions: dict[str, str] = {}
+    inquiry: Inquiry | None = None  # mode "question" only
     status: Literal["PREPARED", "VALIDATION_FAILED", "FINALIZED", "ABANDONED"] = "PREPARED"

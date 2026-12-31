@@ -46,7 +46,8 @@ class AnalysisRun(Base):
     __tablename__ = "analysis_runs"
     __table_args__ = (
         CheckConstraint(
-            "mode IN ('individual','couple','general','yearly')", name="ck_analysis_runs_mode"
+            "mode IN ('individual','couple','general','yearly','question')",
+            name="ck_analysis_runs_mode",
         ),
         CheckConstraint(
             "status IN ('PREPARED','VALIDATION_FAILED','FINALIZED','ABANDONED')",

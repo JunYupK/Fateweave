@@ -228,3 +228,10 @@ def test_caveats_and_health():
     assert check(caveats=[" "]) == ["MISSING_CAVEATS"]
     assert check(year_health=FILLER * 50) == ["HEALTH_DISCLAIMER_MISSING"]
     assert check(year_health_extra="6월에는 고혈압을 조심한다.") == ["HEALTH_MEDICAL_CLAIM"]
+
+
+def test_last_december_is_not_read_as_this_one():
+    """"지난 12월" in a yearly report is usually the year before (as before questions existed)."""
+    assert check(money_extra="지난 12월은 재물 기회다. 그 여유가 1월까지 이어진다.") == []
+    assert check(monthly_extra="지난 12월 이야기다. 재물 기회였다. 재물 기회다.") == []
+    assert mentioned_months("지난 5월", block()) == [4]  # MONTHS_MISSING counts it as before
