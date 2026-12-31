@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, computed_field
 
-Mode = Literal["individual", "couple", "general"]
+Mode = Literal["individual", "couple", "general", "yearly"]
 
 
 class ChartWarning(BaseModel):

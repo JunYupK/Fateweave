@@ -264,10 +264,70 @@ GENERAL: tuple[Section, ...] = (
     ),
 )
 
+YEARLY: tuple[Section, ...] = (
+    Section(
+        "year_summary",
+        "한 해 총평",
+        400,
+        800,
+        "올해를 한 문장으로, 재물·일·건강·연애의 한 해 표시(YEAR_LUCK), 가장 눈여겨볼 달, 올해를 "
+        "이렇게 보내면 좋다는 한 줄.",
+    ),
+    Section(
+        "year_theme",
+        "올해의 기운",
+        600,
+        1200,
+        "그 해 기운이 나에게 주는 의미(YEAR_LUCK·YEAR_FLOW), 지금 10년 운과의 관계(LUCK_FLOW), "
+        "삼재에 해당하면(SAMJAE) 한 번만 가볍게.",
+    ),
+    Section(
+        "money",
+        "재물운",
+        1000,
+        1800,
+        "가장 깊게 쓴다. 들어오는 돈과 나가는 돈, 재물 표시가 기회인 달과 주의할 달과 그 이유, "
+        "돈을 다루는 태도.",
+    ),
+    Section(
+        "work",
+        "일과 직장",
+        700,
+        1300,
+        "맡는 일과 변화, 사람 관계, 일 표시가 기회인 달과 주의할 달과 그 이유.",
+    ),
+    Section(
+        "year_health",
+        "건강",
+        400,
+        800,
+        "전통 체질론으로 본 올해의 몸과 생활, 건강 표시가 안정인 달과 주의할 달. 병명·치료·약 "
+        "이름은 쓰지 않고, 의학적 진단이 아니며 이상이 있으면 의료진과 상담하라는 문장을 반드시 "
+        "넣는다.",
+    ),
+    Section(
+        "love",
+        "연애와 관계",
+        600,
+        1200,
+        "만남과 관계의 분위기, 연애 표시가 기회인 달과 주의할 달. 연애 중인지 모르면 솔로와 커플을 "
+        "나눠 쓴다. 결혼 시기는 판단하지 않고 결혼 리포트를 권한다.",
+    ),
+    Section(
+        "monthly",
+        "월별 흐름",
+        1300,
+        2500,
+        "MONTH_LUCK을 따라 2월부터 다음 해 1월까지 열두 달을 차례로 쓴다. 앞선 1월은 아직 지난해 "
+        "기운이라는 말과 함께 맨 앞에 짧게. 저장하면 서버가 월별 표시 표를 붙인다.",
+    ),
+)
+
 SECTIONS: dict[str, tuple[Section, ...]] = {
     "individual": INDIVIDUAL,
     "couple": COUPLE,
     "general": GENERAL,
+    "yearly": YEARLY,
 }
 
 # Required sections of rules-v1 analyses (prepared before rules-v2); no minimum length.
@@ -291,7 +351,17 @@ LEGACY_REQUIRED: dict[str, tuple[str, ...]] = {
         "limitations",
     ),
 }
-TIMING_RULES = {"individual": "YEAR_TIMING", "couple": "COUPLE_TIMING", "general": "LUCK_FLOW"}
+TIMING_RULES = {
+    "individual": "YEAR_TIMING",
+    "couple": "COUPLE_TIMING",
+    "general": "LUCK_FLOW",
+    "yearly": "MONTH_LUCK",
+}
+YEARLY_REQUIRED_CITATIONS: tuple[tuple[str, ...], ...] = (
+    ("YEAR_LUCK",),
+    ("MONTH_LUCK",),
+    ("TEN_GOD_DISTRIBUTION",),
+)
 # general: each group needs at least one claim citing evidence of one of its rules.
 GENERAL_REQUIRED_CITATIONS: tuple[tuple[str, ...], ...] = (
     ("TEN_GOD_DISTRIBUTION",),
@@ -362,6 +432,26 @@ GENERAL_STYLE_RULES: tuple[str, ...] = (
 )
 
 
+YEARLY_STYLE_RULES: tuple[str, ...] = (
+    "달과 한 해의 표시는 서버가 정한 값(assessments.year_luck)을 그대로 쓴다. 스스로 좋은 달이나 "
+    "나쁜 달을 정하지 않는다. 순서는 재물·일·건강·연애이고, 건강의 좋은 표시는 '안정'이다. 다르게 "
+    "쓰면 MONTH_MARK_MISMATCH로 거절된다.",
+    "주제별 섹션에서는 '기회인 달', '주의할 달'이라고 부르고, 해당하는 달이 없으면 '두드러진 달이 "
+    "없다'고 쓴다. 억지로 고르지 않는다.",
+    "그냥 '1월'은 그 해의 1월이고 아직 지난해 기운이다. 마지막 달은 '다음 해 1월'이라고 쓴다. "
+    "monthly 섹션에서 2월부터 다음 해 1월까지 하나라도 빠지면 MONTHS_MISSING으로 거절된다.",
+    "주의인 달은 겁을 주지 말고 무엇을 살피면 되는지와 함께 쓴다. 표시는 확률이나 예언이 아니다.",
+    "삼재는 SAMJAE에 해당할 때만 한 번 가볍게 쓰고, 해당하지 않으면 쓰지 않는다.",
+    "특정 투자 상품, 사고파는 시점, 수술 날짜를 권하지 않는다.",
+    "year_health는 전통 체질론일 뿐 진단이 아니다. '의학적 진단이 아니며 이상이 있으면 의료진과 "
+    "상담'이라는 문장을 넣고(HEALTH_DISCLAIMER_MISSING), 병명·약·복용·처방 같은 말은 쓰지 "
+    "않는다(HEALTH_MEDICAL_CLAIM).",
+    "결혼 시기는 판단하지 않고 결혼 리포트를 권한다.",
+    "출생 시각 미상·경계·전통 해석이라는 한계는 caveats에 한 번 쓴다(비어 있으면 MISSING_CAVEATS).",
+    "YEAR_LUCK, MONTH_LUCK, TEN_GOD_DISTRIBUTION을 각각 인용하는 claim이 최소 1개씩 필요하다.",
+)
+
+
 def rule_version_number(version: str) -> int:
     """'rules-v6' -> 6."""
     return int(version.rsplit("-v", 1)[1])
@@ -387,6 +477,7 @@ def writing_guide(mode: str) -> dict[str, Any]:
         "individual": MARRIAGE_STYLE_RULES,
         "couple": (*MARRIAGE_STYLE_RULES, *COUPLE_STYLE_RULES),
         "general": GENERAL_STYLE_RULES,
+        "yearly": YEARLY_STYLE_RULES,
     }[mode]
     guide: dict[str, Any] = {
         "sections": [s._asdict() for s in sections],
@@ -411,4 +502,6 @@ def writing_guide(mode: str) -> dict[str, Any]:
         guide["required_score_rule"] = SCORE_RULE
     if mode == "general":
         guide["required_citations"] = [list(x) for x in GENERAL_REQUIRED_CITATIONS]
+    if mode == "yearly":
+        guide["required_citations"] = [list(x) for x in YEARLY_REQUIRED_CITATIONS]
     return guide
