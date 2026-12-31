@@ -45,6 +45,13 @@ class AnalysisRepository:
         await self.session.flush()
         return row.id
 
+    async def birth_inputs(self, ids: list[uuid.UUID]) -> dict[uuid.UUID, dict[str, Any]]:
+        """Stored birth input per profile id; ids that no longer exist are left out."""
+        rows = await self.session.execute(
+            select(BirthProfile.id, BirthProfile.birth_input).where(BirthProfile.id.in_(ids))
+        )
+        return {pid: birth for pid, birth in rows}
+
     async def create_run(
         self,
         *,

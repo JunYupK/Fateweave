@@ -262,7 +262,9 @@ async def test_mode_constraint_accepts_new_modes_rejects_other(engine: AsyncEngi
             await s.flush()
 
 
-@pytest.mark.parametrize(("mode", "previous"), [("general", "0001"), ("yearly", "0002")])
+@pytest.mark.parametrize(
+    ("mode", "previous"), [("general", "0001"), ("yearly", "0002"), ("question", "0003")]
+)
 def test_mode_migration_round_trip(server_url, mode, previous):
     name = f"fateweave_mig_{secrets.token_hex(4)}"
     asyncio.run(_admin(server_url, f'CREATE DATABASE "{name}"'))

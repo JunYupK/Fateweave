@@ -1,7 +1,9 @@
+import re
 from datetime import date, time
-from typing import Literal
+from typing import Annotated, Literal
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 TopicKey = Literal[
     "job_change",
@@ -43,3 +45,21 @@ class NormalizedBirth(BaseModel):
     gender_for_daewoon: Literal["male", "female"]
     alias: str | None
     assumptions: list[str]
+
+
+def _one_line(text: object) -> object:
+    """Control characters and line breaks become single spaces."""
+    if not isinstance(text, str):
+        return text
+    return " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", text).split())
+
+
+class QuestionRequest(BaseModel):
+    """What a person asks (mode `question`), and the saved report they ask it from."""
+
+    model_config = ConfigDict(frozen=True)
+
+    topic: TopicKey
+    question: Annotated[str, BeforeValidator(_one_line), Field(min_length=1, max_length=200)]
+    report_id: UUID | None = None
+    person: Literal["A", "B"] | None = None  # whose question it is, in a report about two people

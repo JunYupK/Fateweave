@@ -11,6 +11,7 @@ from fateweave.domain.guide import (
     TIMING_RULES,
     YEARLY_REQUIRED_CITATIONS,
 )
+from fateweave.domain.question import TOPICS
 from fateweave.models.facts import Mode, PreparedAnalysis
 from fateweave.models.inputs import BirthProfileInput
 from fateweave.models.reports import Claim, ReportDraft
@@ -49,7 +50,7 @@ def valid_draft(prepared: PreparedAnalysis, **overrides) -> ReportDraft:
             statement="계산된 사실을 그대로 인용한다.",
         )
     ]
-    timing_rule = TIMING_RULES[prepared.mode]
+    timing_rule = TIMING_RULES.get(prepared.mode)
     timing = next((e for e in prepared.evidence_catalog if e.rule_code == timing_rule), None)
     if timing is not None:
         claims.append(
@@ -72,6 +73,8 @@ def valid_draft(prepared: PreparedAnalysis, **overrides) -> ReportDraft:
             )
         )
     citations = {"general": GENERAL_REQUIRED_CITATIONS, "yearly": YEARLY_REQUIRED_CITATIONS}
+    if prepared.inquiry is not None:
+        citations["question"] = TOPICS[prepared.inquiry.topic].citations
     if prepared.mode in citations:
         for group in citations[prepared.mode]:
             item = next(e for e in prepared.evidence_catalog if e.rule_code in group)
