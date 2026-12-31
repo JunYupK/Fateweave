@@ -1,89 +1,87 @@
 """Checks that a yearly report says what the server's marks (assessments.year_luck) say.
 
-Three forms are read, all best-effort (the saved report also carries the server's own table):
+Prose cannot be parsed reliably, and rejecting a correct report costs a full rewrite, while the
+saved report always carries the server's own table. So only unmistakable forms are read, and
+anything else is skipped:
 
-- a direct mark ("재물 기회", "- 건강: 주의") in a sentence about one month, or about the year;
-- a table row that starts with a month and holds four marks in the order 재물·일·건강·연애;
-- in a topic section, months called 기회인 달 or 주의할 달.
-
-A sentence that negates or only weighs a mark ("기회인 달이 아니다", "기회가 적은 달") makes no
-claim.
+- a label: topic(s) and a mark that fill a whole clause, with its month in front ("8월은 재물
+  기회다"), in the same sentence, or, in the monthly section, on the line that opened the month;
+- the same label about the year, when the clause starts with 올해 / 한 해 / the target year;
+- a month list tied to 기회인 달 or 주의할 달 ("기회인 달은 8월과 9월", "6월은 주의할 달이다");
+- a table row that starts with a month.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
 from fateweave.domain.yearly import TOPIC_KO, TOPICS, mark_ko
 
 _MARK_CODES = {"기회": "good", "안정": "good", "보통": "neutral", "주의": "caution"}
 _TOPIC_CODES = {label: topic for topic, label in TOPIC_KO.items()}
 SECTION_TOPIC = {"money": "money", "work": "work", "year_health": "health", "love": "love"}
+_QUOTE_CHARS = 60
+_MAX_SENTENCE = 400  # longer ones are not plain labels (and keep the patterns fast)
 
-_NEXT_YEAR = r"다음\s*해|이듬해"
-# "5월", "5~7월" or "11월~다음 해 1월", but not "5월 4일" (a date), "5월생", "음력 5월"
-# or "5월보다" (a comparison).
-_MONTH = re.compile(
-    r"(?<!음력)(?<!음력\s)(?<!\d)"
-    rf"(?:(?:(?P<from_year>{_NEXT_YEAR}|\d{{4}}년)\s*)?"
-    r"(?P<from_month>\d{1,2})월?\s*[~∼〜–-]\s*)?"
-    rf"(?:(?P<year>{_NEXT_YEAR}|내년|\d{{4}}년)\s*)?(?P<month>\d{{1,2}})월"
-    r"(?!\s*\d{1,2}일)(?!\s*생)(?!\s*보다)"
-)
-_SENTENCE = re.compile(r"(?<=[.!?。])\s+")
-_NEGATION = re.compile(r"아니|아닌|않|없|못")
-# "재물 기회인 달이 아니다": the negation belongs to the mark itself.
-_NEGATED_MARK = re.compile(r"(?:인|이)?\s*(?:달|때|해)?(?:은|는|이|가)?\s*(?:아니|아닌|않|없)")
-_LEAD = re.compile(r"^(?:#{1,6}|[-*•]|\d+\.)?\s*(?:\*\*)?\s*(?=(?:다음|이듬|\d))")
-_HEADING = re.compile(r"^\s*(?:#{1,6}\s|\*\*[^*]+\*\*\s*:?\s*$)")
-# A direct mark is a label: the topic, then the mark, then an ending or punctuation. "재물 기회를
-# 엿본다" or "연애 기회가 적다" talk about chances and are not labels.
-_DIRECT = re.compile(
-    r"(?<![가-힣0-9])(?P<topic>재물|일|건강|연애)(?:운)?(?:은|는|이|가|도)?(?:\*\*)?\s*[:：]?\s*(?:\*\*)?"
-    r"(?P<mark>기회|안정|보통|주의)"
-    r"(?=(?:\*\*)?\s*(?:$|[.,·/|)(;!]|표시|(?:재물|일|건강|연애)(?:운)?\s*[:：]?\s*(?:기회|안정|보통|주의))"
-    r"|(?:인|이|입|지만|로|으로|예요|라|다))"
-)
-_YEAR_WORDS = re.compile(r"올해|한\s*해|\d{4}년")
-_OTHER_YEAR = re.compile(rf"지난해|작년|내년|{_NEXT_YEAR}")
-_GOOD_MONTH = r"(?:기회인|좋은|유리한|안정(?:적)?인)\s*달"
-_CAUTION_MONTH = r"(?:주의할|조심할|조심해야\s*할|주의가\s*필요한|주의인)\s*달"
-_CALLED = re.compile(rf"(?P<good>{_GOOD_MONTH})|(?P<caution>{_CAUTION_MONTH})")
+# ---- months ---------------------------------------------------------------------------------
 
-Found = tuple[int, int]  # position in the text, month row index
+_YEAR = r"(?:다음\s*해|이듬해|내년|올해|지난해|작년|전년|\d{4}년)"
+# One month: not a date (5월 4일), a birth month (5월생) or the object of a comparison (5월보다).
+_ONE = (
+    rf"(?:{_YEAR}\s*)?\d{{1,2}}월(?!\s*\d{{1,2}}일)(?!\s*생)(?!\s*보다)"
+    r"(?:\s*\((?:다음\s*해|\d{4}년)\))?"
+)
+_TO = r"\s*(?:[~∼〜–-]|부터|에서)\s*"
+_ITEM = (
+    rf"(?:(?:{_YEAR}\s*)?\d{{1,2}}월?{_TO}{_ONE}(?:까지)?"
+    rf"|(?:\d{{1,2}}\s*[,·/]\s*){{1,12}}{_ONE}|{_ONE})"
+)
+_AND = r"\s*(?:,\s*그리고|,|·|/|과|와|하고|및|그리고)\s*"
+_LIST = rf"(?<!음력)(?<!음력\s)(?<![\d.]){_ITEM}(?:{_AND}{_ITEM}){{0,12}}"
+_MONTHS = re.compile(_LIST)
+_ITEMS = re.compile(_ITEM)
+_POINT = re.compile(rf"(?P<year>{_YEAR})?\s*(?P<month>\d{{1,2}})월?(?:\s*\((?P<after>[^)]*)\))?")
 
 
 def _row_index(year: str | None, month: int, block: dict[str, Any]) -> int | None:
     target = block["target_year"]
-    if year is None:
+    label = re.sub(r"\s", "", year or "올해")
+    if label == "올해":
         wanted = target
-    elif re.fullmatch(_NEXT_YEAR, year):
+    elif label in ("다음해", "이듬해"):
         wanted = target + 1
-    elif year == "내년":  # depends on when it is read
+    elif label[:4].isdigit():
+        wanted = int(label[:4])
+    else:  # 지난해, 작년: another year; 내년: depends on when it is read
         return None
-    else:
-        wanted = int(year[:4])
     return next(
         (m["index"] for m in block["months"] if (m["year"], m["month"]) == (wanted, month)), None
     )
 
 
-def _find_months(text: str, block: dict[str, Any]) -> list[Found]:
-    found: list[Found] = []
-    for m in _MONTH.finditer(text):
-        last = _row_index(m["year"], int(m["month"]), block)
-        first = last
-        if m["from_month"]:
-            first = _row_index(m["from_year"], int(m["from_month"]), block)
-        if first is not None and last is not None:
-            found += [(m.start(), i) for i in range(first, last + 1)]
-    return found
+def _expand(months: str, block: dict[str, Any]) -> list[int]:
+    """Row indexes of a month list: "1월, 8~10월과 다음 해 1월" -> [0, 7, 8, 9, 12]."""
+    rows: list[int] = []
+    for item in _ITEMS.finditer(months):
+        points = [
+            _row_index(p["year"] or p["after"], int(p["month"]), block)
+            for p in _POINT.finditer(item[0])
+        ]
+        is_range = re.search(rf"\d월?{_TO}", item[0]) is not None
+        if is_range and len(points) == 2 and points[0] is not None and points[1] is not None:
+            first, last = points[0], points[1]
+            if last < first and last == 0:
+                last = len(block["months"]) - 1  # "11~1월" ends in the next January
+            rows += range(first, last + 1)
+        else:
+            rows += [p for p in points if p is not None]
+    return rows
 
 
 def mentioned_months(text: str, block: dict[str, Any]) -> list[int]:
     """Month row indexes named in `text`, in order; "5~7월" names three."""
-    return [index for _, index in _find_months(text, block)]
+    return [i for m in _MONTHS.finditer(text) for i in _expand(m[0], block)]
 
 
 def missing_months(text: str, block: dict[str, Any]) -> list[str]:
@@ -92,101 +90,248 @@ def missing_months(text: str, block: dict[str, Any]) -> list[str]:
     return [m["label"] for m in block["months"] if not m["prelude"] and m["index"] not in named]
 
 
-def _wrong(where: str, topic: str, claimed: str, marks: dict[str, str]) -> str | None:
-    if claimed == marks[topic]:
-        return None
-    return (
-        f"{where} {TOPIC_KO[topic]}: 서버 표시는 {mark_ko(topic, marks[topic])}인데 "
-        f"{mark_ko(topic, claimed)}(으)로 씀"
-    )
+# ---- labels ---------------------------------------------------------------------------------
+
+_TOPIC = r"(?:재물|일|건강|연애)(?:운)?"
+_TOPIC_LIST = rf"{_TOPIC}(?:\s*(?:,|·|/|과|와)\s*{_TOPIC}){{0,3}}"
+_MARK = r"(?P<mark>기회|안정|보통|주의(?!,\s*또\s*주의))"
+_STOP = r"(?=\s*(?:$|[.,·/;:|()!…—–]))"
+# What may follow the mark so that it is still a plain label: an ending, then a clause boundary.
+_LINK = r"(?:이?지만|이?고|이?며|이?니|인데|이?라서?|이?므로)(?=[\s,])"
+_END = rf"(?:이?다{_STOP}|입니다{_STOP}|이?에요{_STOP}|예요{_STOP}|{_LINK}|{_STOP})"
+_SHOWN = r"(?:로|으로)\s*(?:표시(?:된다|되고|되며|되지만|돼요)|본다|읽힌다|나온다)"
+_AFTER_MARK = (
+    rf"(?:\s*표시{_END}|인\s*(?:달|해|때){_END}|\s*달{_END}|의\s*(?:달|해|때){_END}|{_SHOWN}|{_END}"
+    rf"|(?=\s+{_TOPIC}\s*[:：]?\s*(?:기회|안정|보통|주의)))"
+)
+_OF_MONTH = r"\s*(?:(?:에는|에|은|는|이|가|엔)\s+|[:)\]]\s*|\s+|\s*[—–-]\s+|\(\)\s*)"
+_SKIP = r"(?:(?:그리고|또한|또|다만|하지만|반면|반대로|한편|특히)[,\s]\s*)?"
+_LABEL = re.compile(
+    rf"{_SKIP}(?:(?P<months>{_LIST}){_OF_MONTH}"
+    r"|(?P<year>(?:올해|한\s*해|\d{4}년)(?:\s*(?:전체|한\s*해|표시))*(?:로?는|은|의)?)\s*"
+    r"|(?:이\s*달|이번\s*달)(?:은|에는)\s*)?"
+    rf"(?:(?P<topics>{_TOPIC_LIST})(?:의)?(?:\s*표시)?(?:은|는|이|가)?\s*(?:모두\s*|다\s*)?"
+    r"(?:[:：=→–—-]\s*)?"
+    rf"|(?P<all>(?:네\s*가지(?:가|는)?\s*)?모두\s*))?{_MARK}{_AFTER_MARK}"
+)
+_CLAUSE_START = re.compile(r"(?:^|(?<=[.!?,·/;|()—–]))\s*(?=\S)")
+
+_GOOD_PHRASE = r"기회인|유리한|안정(?:적)?인"
+_CAUTION_PHRASE = r"주의할|주의인|주의해야\s*할|조심할|조심해야\s*할|주의가\s*필요한"
+_PHRASE = rf"(?:(?P<good>{_GOOD_PHRASE})|(?P<caution>{_CAUTION_PHRASE}))\s*달"
+_FOR_TOPIC = r"(?:에서는?|으?로는?|은|는|이|가|의)?\s*"
+_LISTED = re.compile(  # "기회인 달은 8월과 9월", "재물 기회: 5월, 6월"
+    rf"{_SKIP}(?:올해\s*)?(?:가장\s*)?(?:(?P<topic>{_TOPIC}){_FOR_TOPIC})?"
+    rf"(?:{_PHRASE}(?:은|:|인|이)?|(?P<mark>기회|안정|주의)\s*:)\s*\(?\s*(?P<months>{_LIST})"
+)
+_CALLED = re.compile(  # "6월은 주의할 달이다"
+    rf"{_SKIP}(?P<months>{_LIST})(?:까지)?(?:은|는|이|가|도)?\s*"
+    rf"(?:(?P<topic>{_TOPIC}){_FOR_TOPIC})?(?:특히\s*|모두\s*)?{_PHRASE}"
+    rf"(?:{_END}|이\s*이어(?:진다|지고|지며))"
+)
+# Words that move a sentence away from its month. After another season or month the following
+# sentences are uncertain too; a remark about the year ends with its sentence.
+_OTHER_SEASON = re.compile(
+    r"다음\s*달|지난\s*달|[상하]반기|봄|여름|가을|겨울|연초|연말|작년|내년|이듬해|\d{4}년"
+    r"|지난해(?!\s*(?:의\s*)?기운)"  # "아직 지난해 기운" describes January
+)
+_YEAR_TALK = re.compile(r"올해|한\s*해")
+_SENTENCE = re.compile(r"(?<=[.!?。])\s+")
+_DECORATION = re.compile(r"[*_`\"'“”‘’<>\[\]○●\u2190-\u2bff\ufe0f\U0001f000-\U0001faff]")
+_IN_PARENS = re.compile(rf"({_TOPIC})\s*\(\s*(기회|안정|보통|주의)\s*\)")
+_BULLET = re.compile(r"^\s*(?:#{1,6}\s+|[-•]\s+|\d{1,2}[.)]\s+)*")
+_HEADING = re.compile(r"^\s*(?:#{1,6}\s|\*\*[^*]+\*\*\s*:?\s*$)")
 
 
-def _direct_marks(sentence: str) -> list[tuple[str, str]]:
-    return [
-        (_TOPIC_CODES[m["topic"]], _MARK_CODES[m["mark"]])
-        for m in _DIRECT.finditer(sentence)
-        if not _NEGATED_MARK.match(sentence, m.end())
+class _Said(NamedTuple):
+    rows: list[int] | None  # None: the year
+    topic: str
+    mark: str
+
+
+def _topics(text: str) -> list[str]:
+    return [_TOPIC_CODES[t] for t in re.findall(r"재물|일|건강|연애", text)]
+
+
+def _starts(sentence: str) -> list[int]:
+    return [m.end() for m in _CLAUSE_START.finditer(sentence)]
+
+
+def _labels(
+    sentence: str,
+    block: dict[str, Any],
+    context: list[int] | None,
+    topic: str | None,
+    about_year: bool = False,
+) -> list[_Said]:
+    """Labels of one sentence. `context` is the month its line or heading is about; with
+    `about_year` a label without a month is about the year."""
+    said: list[_Said] = []
+    lists = list(_MONTHS.finditer(sentence))
+    if lists:  # the sentence names its own month(s): use them when there is one list, in front
+        context = _expand(lists[0][0], block) if len(lists) == 1 else None
+    known_from = lists[0].start() if lists else 0
+    rest = _MONTHS.sub("", sentence)
+    moved = bool(_OTHER_SEASON.search(rest) or _YEAR_TALK.search(rest))
+    about: list[int] | None | str = "unknown" if moved or context is None else context
+    if about_year and not lists and not moved:
+        about = None
+    starts, done = _starts(sentence), 0
+    while starts:
+        start = starts.pop(0)
+        if start < done:
+            continue
+        m = _LABEL.match(sentence, start)
+        if m is None:
+            continue
+        done = m.end()
+        after = len(sentence) - len(sentence[done:].lstrip(" ,"))
+        if after not in starts:
+            starts.insert(0, after)
+        if m["months"]:
+            about = _expand(m["months"], block)
+        elif m["year"]:
+            number = re.match(r"\d{4}", m["year"])
+            other = number is not None and int(number[0]) != block["target_year"]
+            about = "unknown" if other else None
+        elif start < known_from:
+            continue
+        if about == "unknown" or about == []:
+            continue
+        if m["topics"]:
+            topics = _topics(m["topics"])
+        elif m["all"]:
+            whole = not sentence[: m.start()].strip() and not sentence[m.end() :].strip(" .")
+            topics = list(TOPICS) if whole else []
+        else:
+            topics = [topic] if topic and m["months"] else []
+        said += [
+            _Said(about if isinstance(about, list) else None, t, _MARK_CODES[m["mark"]])
+            for t in topics
+            if m["mark"] != "안정" or t == "health"  # elsewhere 안정 is an ordinary word
+        ]
+    return said
+
+
+def _calls(sentence: str, block: dict[str, Any], topic: str | None) -> list[_Said]:
+    """Months tied to 기회인 달 / 주의할 달, for the topic named there or the section's."""
+    said: list[_Said] = []
+    linked = [m.end() for m in re.finditer(rf"달{_LINK}\s*|월{_LINK}\s*", sentence)]
+    for start in sorted({*_starts(sentence), *linked}):
+        m = _LISTED.match(sentence, start)
+        months = m["months"] if m else ""
+        if m:
+            items = list(_ITEMS.finditer(months))
+            rest = sentence[m.end() :]
+            if len(items) > 1 and re.match(r"은|는|에는|엔|부터|도|이후", rest):
+                months = months[: items[-1].start()]  # "…은 8월, 9월은 보통": 9월 starts anew
+        else:
+            m = _CALLED.match(sentence, start)
+            months = m["months"] if m else ""
+        about = _topics(m["topic"])[0] if m and m["topic"] else topic
+        if m is None or about is None:
+            continue
+        named = m.groupdict()
+        mark = (
+            _MARK_CODES[named["mark"]]
+            if named.get("mark")
+            else ("good" if named["good"] else "caution")
+        )
+        said.append(_Said(_expand(months, block), about, mark))
+    return said
+
+
+# ---- whole texts ------------------------------------------------------------------------------
+
+
+def _clean(line: str) -> str:
+    return _IN_PARENS.sub(r"\1 \2", _DECORATION.sub("", line))
+
+
+def _table_row(
+    line: str, columns: dict[int, str] | None, block: dict[str, Any]
+) -> tuple[dict[int, str] | None, list[_Said]]:
+    """Read one table line: a header (topics by column) or a month row with its marks."""
+    cells = [c.strip() for c in _clean(line).strip().strip("|").split("|")]
+    header = {
+        i: _TOPIC_CODES[c.removesuffix("운")]
+        for i, c in enumerate(cells)
+        if c.removesuffix("운") in _TOPIC_CODES
+    }
+    if header:
+        return header, []
+    rows = mentioned_months(cells[0], block)
+    marks = {  # column -> (topic named in the cell, mark)
+        i: (m[1], _MARK_CODES[m[2]])
+        for i, c in enumerate(cells)
+        if (m := re.fullmatch(rf"(?:({_TOPIC})\s*)?(기회|안정|보통|주의)", c))
+    }
+    if len(rows) != 1:
+        return columns, []
+    if columns is None and len(marks) == len(TOPICS):  # 재물·일·건강·연애, as the guide says
+        by_column = dict(zip(marks, TOPICS, strict=True))
+    else:
+        by_column = columns or {}
+    return columns, [
+        _Said(rows, _topics(named)[0] if named else by_column[i], mark)
+        for i, (named, mark) in marks.items()
+        if named or i in by_column
     ]
 
 
-def _table_marks(line: str) -> list[str] | None:
-    cells = [c.strip().strip("*").strip() for c in line.strip().strip("|").split("|")]
-    marks = [_MARK_CODES[c] for c in cells[1:] if c in _MARK_CODES]
-    return marks if len(marks) == len(TOPICS) else None
-
-
-def _called_months(sentence: str, topic: str, block: dict[str, Any]) -> list[tuple[int, str]]:
-    """(month, claimed mark) for "기회인 달은 8월과 9월" or "8월은 기회인 달"."""
-    calls = [(m.start(), m.lastgroup or "") for m in _CALLED.finditer(sentence)]
-    months = _find_months(sentence, block)
-    others = [label for label, code in _TOPIC_CODES.items() if code not in (topic, "work")]
-    if not calls or not months or _NEGATION.search(sentence):
-        return []
-    if any(label in sentence for label in others):
-        return []  # the sentence compares topics
-    claimed = []
-    phrase_first = calls[0][0] < months[0][0]
-    for at, index in months:
-        before = [kind for pos, kind in calls if pos < at]
-        after = [kind for pos, kind in calls if pos > at]
-        kind = (before[-1:] or [None])[0] if phrase_first else (after[:1] or [None])[0]
-        if kind:
-            claimed.append((index, kind))
-    return claimed
-
-
-def _check_text(path: str, text: str, block: dict[str, Any]) -> list[str]:
-    rows = block["months"]
+def _said_in(path: str, text: str, block: dict[str, Any]) -> list[tuple[str, _Said]]:
+    """Every (sentence, statement) of a text that is plain enough to check."""
     section = path.removeprefix("sections.")
     topic = SECTION_TOPIC.get(section)
-    problems: list[str | None] = []
-    current: int | None = None  # the month a heading of the monthly section opened
-    for line in text.splitlines():
-        in_line = mentioned_months(line, block)
-        if line.lstrip().startswith("|"):
-            first_cell = mentioned_months(line.strip().strip("|").split("|")[0], block)
-            table = _table_marks(line)
-            if len(first_cell) == 1 and table:
-                row = rows[first_cell[0]]
-                problems += [
-                    _wrong(row["label"], t, claimed, row["marks"])
-                    for t, claimed in zip(TOPICS, table, strict=True)
-                ]
+    found: list[tuple[str, _Said]] = []
+    opened: list[int] | None = None  # the month(s) a line of the monthly section opened
+    columns: dict[int, str] | None = None
+    for raw in text.splitlines():
+        if raw.lstrip().startswith("|"):
+            columns, said = _table_row(raw, columns, block)
+            found += [(raw, x) for x in said]
             continue
-        leads = bool(in_line) and bool(_LEAD.match(line)) and bool(_starts_with_month(line))
-        if section == "monthly" and _HEADING.match(line):
-            current = in_line[0] if leads else None
-        carried = in_line[0] if leads and section == "monthly" else current
+        columns = None
+        line = _BULLET.sub("", _clean(raw)).strip()
+        if section == "monthly":
+            lead = _MONTHS.match(line)
+            lists = list(_MONTHS.finditer(line))
+            if lead is None and _HEADING.match(raw):
+                lead = lists[0] if len(lists) == 1 else None
+                opened = None
+            if lead is not None:
+                opened = _expand(lead[0], block) or None
+        context = opened
         for sentence in _SENTENCE.split(line):
-            months = sorted(set(mentioned_months(sentence, block)))
-            direct = _direct_marks(sentence)
-            if len(months) == 1 or (not months and carried is not None):
-                row = rows[months[0] if months else carried]  # type: ignore[index]
-                problems += [_wrong(row["label"], t, c, row["marks"]) for t, c in direct]
-            elif not months and _is_about_the_year(sentence, section, block):
-                year = f"{block['target_year']}년"
-                problems += [_wrong(year, t, c, block["marks"]) for t, c in direct]
-            if topic:
-                problems += [
-                    _wrong(rows[i]["label"], topic, kind, rows[i]["marks"])
-                    for i, kind in _called_months(sentence, topic, block)
-                ]
-    return list(dict.fromkeys(p for p in problems if p))
-
-
-def _is_about_the_year(sentence: str, section: str, block: dict[str, Any]) -> bool:
-    years = {int(y) for y in re.findall(r"(\d{4})년", sentence)}
-    if _OTHER_YEAR.search(sentence) or years - {block["target_year"]}:
-        return False
-    return section == "year_summary" or bool(_YEAR_WORDS.search(sentence))
-
-
-def _starts_with_month(line: str) -> bool:
-    lead = _LEAD.match(line)
-    return bool(lead and _MONTH.match(line, lead.end()))
+            if len(sentence) > _MAX_SENTENCE:
+                context = None
+                continue
+            said = _labels(sentence, block, context, topic) + _calls(sentence, block, topic)
+            if section == "year_summary" and not said:
+                year = _labels(sentence, block, None, None, about_year=True)
+                said = year if {x.topic for x in year} == set(TOPICS) else []
+            found += [(sentence, x) for x in said]
+            months = mentioned_months(sentence, block)
+            if _OTHER_SEASON.search(_MONTHS.sub("", sentence)) or set(months) - set(opened or []):
+                context = None  # the text moved on: later labels have no certain month
+    return found
 
 
 def mismatches(texts: list[tuple[str, str]], block: dict[str, Any]) -> list[tuple[str, str]]:
-    """One (path, message) per text that contradicts the server's marks."""
-    found = [(path, _check_text(path, text, block)) for path, text in texts]
-    return [(path, "; ".join(problems)) for path, problems in found if problems]
+    """One (path, message) per text that contradicts the server's marks, quoting it."""
+    result = []
+    for path, text in texts:
+        problems: dict[str, None] = {}
+        for sentence, said in _said_in(path, text, block):
+            rows = [block] if said.rows is None else [block["months"][i] for i in said.rows]
+            for row in rows:
+                if row["marks"][said.topic] != said.mark:
+                    label = row.get("label") or f"{block['target_year']}년 한 해"
+                    quote = sentence.strip()[:_QUOTE_CHARS]
+                    problems[
+                        f'"{quote}" — {label} {TOPIC_KO[said.topic]}의 서버 표시는 '
+                        f"{mark_ko(said.topic, row['marks'][said.topic])}"
+                    ] = None
+        if problems:
+            result.append((path, "; ".join(problems)))
+    return result

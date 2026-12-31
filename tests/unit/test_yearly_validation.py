@@ -143,7 +143,7 @@ def test_mentioned_months(text, expected):
         {"money_extra": "기회인 달은 8월과 9월, 주의할 달은 10월이다."},
         {"money_extra": "8월은 주의할 달이고 6월은 기회인 달이다."},
         {"money_extra": "기회인 달은 5~7월이다."},
-        {"work_extra": "일에서 좋은 달은 9월이다."},
+        {"work_extra": "일에서 기회인 달은 9월이다."},
         {"year_health_extra": "안정인 달은 3월이다."},
         {"love_extra": "조심할 달은 8월이다."},
         {"year_summary_extra": "올해는 재물 기회, 일 주의, 건강 보통, 연애 주의인 해다."},

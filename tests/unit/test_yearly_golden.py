@@ -1,12 +1,15 @@
 """A report written the way Claude writes one passes every check (no false rejections)."""
 
+import json
 import re
 from pathlib import Path
+from time import perf_counter
 
+import pytest
 from test_yearly_validation import CITED, block, check, run
 
 from fateweave.domain.guide import SECTIONS
-from fateweave.domain.month_marks import mentioned_months, mismatches
+from fateweave.domain.month_marks import mentioned_months, mismatches, missing_months
 
 TEXT = (Path(__file__).parent / "data" / "yearly_golden.md").read_text(encoding="utf-8")
 
@@ -38,3 +41,32 @@ def test_golden_names_every_month():
     assert set(mentioned_months(golden()["monthly"], run().assessments["year_luck"])) == set(
         range(13)
     )
+
+
+# ---- sentences an author might write (tests/unit/data/yearly_sentences.json) --------------------
+
+SENTENCES = json.loads(
+    (Path(__file__).parent / "data" / "yearly_sentences.json").read_text(encoding="utf-8")
+)
+
+
+def _path(section: str) -> str:
+    return section if "." in section else f"sections.{section}"
+
+
+@pytest.mark.parametrize(("section", "text"), SENTENCES["agree"])
+def test_sentences_that_agree_pass(section, text):
+    assert mismatches([(_path(section), text)], block()) == []
+
+
+@pytest.mark.parametrize(("section", "text"), SENTENCES["contradict"])
+def test_sentences_that_contradict_are_caught(section, text):
+    assert mismatches([(_path(section), text)], block())
+
+
+def test_long_input_is_read_quickly():
+    text = "재물·" * 9000 + "1월, " * 9000 + "5·" * 9000
+    started = perf_counter()
+    mismatches([("sections.monthly", text)], block())
+    missing_months(text, block())
+    assert perf_counter() - started < 2
