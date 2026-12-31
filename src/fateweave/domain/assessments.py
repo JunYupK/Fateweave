@@ -22,6 +22,7 @@ from fateweave.domain.compatibility import policies
 from fateweave.domain.compatibility.models import CompatibilityAssessment, ComponentScore
 from fateweave.domain.couple import PAIR_SUBJECT_KEY
 from fateweave.domain.rules import BOUNDARY_ASSUMPTION, _rules_ref, canonical_json, evidence_id
+from fateweave.domain.yearly import YEAR_LUCK_VERSION
 from fateweave.models.facts import ChartSnapshot, Evidence
 
 COMPONENT_KO = {
@@ -47,6 +48,8 @@ def scoring_versions(mode: str) -> dict[str, str]:
     """Policy versions of the scores in a prepared analysis (recorded with the snapshot)."""
     if mode == "general":
         return {}  # no scores: flows only
+    if mode == "yearly":
+        return {"year_luck": YEAR_LUCK_VERSION}
     versions = {"timing_score": timing.TIMING_VERSION}
     if mode == "couple":
         versions["compat_score"] = policies.DEFAULT_VERSION

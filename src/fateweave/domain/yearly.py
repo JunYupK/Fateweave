@@ -4,17 +4,24 @@
 and love, and turns the points into good / neutral / caution. The rule table (docs/superpowers/
 specs/2026-12-31-yearly-fortune-report-design.md §5) is a Fateweave design hypothesis: it is not
 calibrated against outcomes, and a mark is not a probability. A changed table is a new version.
+
+`build_yearly_evidence(chart, target_year)` = the general rules minus PALACES, KINSHIP and
+APTITUDE_CUES, plus YEAR_LUCK (the year's marks), MONTH_LUCK (13 months) and SAMJAE (삼재).
 """
 
 from __future__ import annotations
 
-from datetime import timedelta
+from collections.abc import Callable
+from datetime import date, timedelta
 from typing import Any
 
 from fateweave.domain import depth, timing
 from fateweave.domain import tables as t
+from fateweave.domain.general import GENERAL_RULES
+from fateweave.domain.glossary import hangul
 from fateweave.domain.manse import term_date
-from fateweave.models.facts import ChartSnapshot
+from fateweave.domain.rules import _Draft, _rules_ref, build_evidence
+from fateweave.models.facts import ChartSnapshot, Evidence
 
 YEAR_LUCK_VERSION = "year-luck-v1"
 TOPICS = ("money", "work", "health", "love")
@@ -184,3 +191,180 @@ def marks(chart: ChartSnapshot, pillar: str) -> dict[str, dict[str, Any]]:
         "minus": love["cautions"],
     }
     return scored
+
+
+CUE_KO = {
+    "WEALTH_STAR": "돈과 현실 감각의 기운이 들어옴",
+    "OUTPUT_STAR": "재능을 펼쳐 돈으로 잇는 기운",
+    "ROB_STAR": "돈을 두고 경쟁하거나 새어 나가기 쉬운 기운",
+    "PEER_STAR": "돈을 나눠 쓸 일이 생기는 기운",
+    "WEALTH_SEAT_CHUNG": "재물 자리가 흔들림",
+    "OFFICE_STAR": "책임과 자리의 기운이 들어옴",
+    "SEAL_STAR": "배움·문서·도움의 기운이 들어옴",
+    "HURTING_STAR": "윗사람이나 규칙과 부딪히기 쉬운 기운",
+    "MONTH_SEAT_CHUNG": "일과 사회 자리가 흔들림",
+    "MONTH_SEAT_HYEONG": "일과 사회 자리에 긴장",
+    "SEASON_RELIEF": "타고난 계절의 치우침을 달래는 기운",
+    "DAY_SEAT_CHUNG": "몸과 생활의 자리가 흔들림",
+    "DAY_SEAT_HYEONG": "몸과 생활의 자리에 긴장",
+    "PRESSURE_STAR": "힘에 부치는 압박의 기운",
+    "OVERLOAD": "이미 많은 기운이 더 쌓임",
+    "FAVORABLE": "나에게 도움이 되는 기운",
+    "FAVORABLE_BOTH": "겉과 속 모두 나에게 도움이 되는 기운",
+    "UNFAVORABLE": "나에게 부담이 되는 기운",
+    # love: the cues of timing.signals, without its jargon names
+    "SPOUSE_STAR_STEM": "인연의 기운이 겉으로 드러남",
+    "SPOUSE_STAR_BRANCH": "인연의 기운이 속에서 받쳐 줌",
+    "DAY_STEM_HAP": "나와 손잡는 끌림",
+    "SPOUSE_PALACE_HAP": "인연 자리와 손잡는 끌림",
+    "SPOUSE_PALACE_SAMHAP": "인연 자리와 한 방향으로 모임",
+    "SPOUSE_PALACE_SAME_TEN_GOD": "인연 자리와 닮은 기운",
+    "DOHWA": "사람의 눈길을 끄는 기운",
+    "HONGYEOM": "짙은 매력의 기운",
+    "EOKBU_FAVORABLE": "나에게 도움이 되는 기운",
+    "PALACE_CHUNG": "인연 자리가 흔들림",
+    "PALACE_HYEONG": "인연 자리에 긴장",
+    "PALACE_WONJIN": "인연 자리와 서로 거슬림",
+    "RIVAL_STAR": "경쟁이나 말다툼이 생기기 쉬운 기운",
+}
+MARK_ASSUMPTION = (
+    f"{YEAR_LUCK_VERSION}: traditional cues with Fateweave design-hypothesis points and "
+    "thresholds, not calibrated against outcomes; not a probability"
+)
+MONTH_BOUNDARY_ASSUMPTION = (
+    "months run between 節 dates (KST); the month before 입춘 belongs to the previous year"
+)
+# 삼재 years (enter, stay, leave) by the 三合 group of the birth-year branch.
+_SAMJAE_YEARS = {"亥卯未": "巳午未", "寅午戌": "申酉戌", "巳酉丑": "亥子丑", "申子辰": "寅卯辰"}
+_SAMJAE_STAGES = ("enter", "stay", "leave")
+_SAMJAE_STAGE_KO = {"enter": "들어오는 해", "stay": "머무는 해", "leave": "나가는 해"}
+_ZODIAC_KO = dict(
+    zip(
+        "子丑寅卯辰巳午未申酉戌亥",
+        ("쥐", "소", "호랑이", "토끼", "용", "뱀", "말", "양", "원숭이", "닭", "개", "돼지"),
+        strict=True,
+    )
+)
+SAMJAE_ASSUMPTION = (
+    "folk 삼재 by the 三合 group of the birth-year branch (year from 입춘); a custom, "
+    "not a forecast"
+)
+_NOT_IN_YEARLY = ("PALACES", "KINSHIP", "APTITUDE_CUES")
+
+
+def samjae(year_branch: str, target_year: int) -> dict[str, Any]:
+    group = next(g for g in _SAMJAE_YEARS if year_branch in g)
+    index = _SAMJAE_YEARS[group].find(timing.year_pillar(target_year)[1])
+    stage = _SAMJAE_STAGES[index] if index >= 0 else None
+    return {"applies": stage is not None, "stage": stage}
+
+
+def _marks_text(scored: dict[str, dict[str, Any]]) -> str:
+    parts = []
+    for topic in TOPICS:
+        m = scored[topic]
+        cues = ", ".join(dict.fromkeys(CUE_KO[c] for c in [*m["plus"], *m["minus"]]))
+        parts.append(
+            f"{TOPIC_KO[topic]} {mark_ko(topic, m['mark'])}({cues or '두드러진 단서 없음'})"
+        )
+    return "; ".join(parts)
+
+
+def _day(iso: str) -> str:
+    d = date.fromisoformat(iso)
+    return f"{d.month}월 {d.day}일"
+
+
+def _year_luck_rule(chart: ChartSnapshot, target_year: int) -> list[_Draft]:
+    pillar = timing.year_pillar(target_year)
+    scored = marks(chart, pillar)
+    return [
+        _Draft(
+            kind="rule_derived",
+            operands={"year": target_year, "year_pillar": pillar, "marks": scored},
+            text_ko=f"{target_year}년({hangul(pillar)}년) 한 해: {_marks_text(scored)}",
+            source_ref=_rules_ref("YEAR_LUCK"),
+            depends=frozenset(depth.pillars(chart)),
+            assumptions=(MARK_ASSUMPTION, timing.YEAR_PILLAR_ASSUMPTION),
+        )
+    ]
+
+
+def _month_luck_rule(chart: ChartSnapshot, target_year: int) -> list[_Draft]:
+    drafts = []
+    for row in luck_months(target_year):
+        scored = marks(chart, row["pillar"])
+        note = ", 아직 지난해 기운" if row["prelude"] else ""
+        drafts.append(
+            _Draft(
+                kind="rule_derived",
+                operands={**row, "marks": scored},
+                text_ko=f"{row['label']}({_day(row['starts'])}~{_day(row['ends'])}, "
+                f"{hangul(row['pillar'])}{note}): {_marks_text(scored)}",
+                source_ref=_rules_ref("MONTH_LUCK"),
+                depends=frozenset(depth.pillars(chart)),
+                assumptions=(MARK_ASSUMPTION, MONTH_BOUNDARY_ASSUMPTION),
+            )
+        )
+    return drafts
+
+
+def _samjae_rule(chart: ChartSnapshot, target_year: int) -> list[_Draft]:
+    branch = chart.year_pillar[1]
+    result = samjae(branch, target_year)
+    state = (
+        f"삼재에 해당하며 {_SAMJAE_STAGE_KO[result['stage']]}"
+        if result["applies"]
+        else "삼재에 해당하지 않음"
+    )
+    return [
+        _Draft(
+            kind="rule_derived",
+            operands={"year": target_year, "year_branch": branch, **result},
+            text_ko=f"{_ZODIAC_KO[branch]}띠는 {target_year}년에 {state}",
+            source_ref=_rules_ref("SAMJAE"),
+            depends=frozenset({"year"}),
+            assumptions=(SAMJAE_ASSUMPTION,),
+        )
+    ]
+
+
+def build_yearly_evidence(chart: ChartSnapshot, target_year: int) -> list[Evidence]:
+    def for_year(
+        rule: Callable[[ChartSnapshot, int], list[_Draft]],
+    ) -> Callable[[ChartSnapshot], list[_Draft]]:
+        return lambda c: rule(c, target_year)
+
+    rules = {
+        **{code: rule for code, rule in GENERAL_RULES.items() if code not in _NOT_IN_YEARLY},
+        "YEAR_LUCK": for_year(_year_luck_rule),
+        "MONTH_LUCK": for_year(_month_luck_rule),
+        "SAMJAE": for_year(_samjae_rule),
+    }
+    return build_evidence(chart, "self", rules, tuple(rules))
+
+
+def _mark_codes(operands: dict[str, Any]) -> dict[str, str]:
+    return {topic: operands["marks"][topic]["mark"] for topic in TOPICS}
+
+
+def year_luck_block(catalog: list[Evidence], target_year: int) -> dict[str, Any]:
+    """`assessments.year_luck`: the marks of the catalog, which reports are checked against."""
+    year = next(e for e in catalog if e.rule_code == "YEAR_LUCK")
+    keys = ("index", "year", "month", "label", "starts", "ends", "prelude")
+    return {
+        "scoring_version": YEAR_LUCK_VERSION,
+        "target_year": target_year,
+        "year_pillar": year.operands["year_pillar"],
+        "evidence_id": year.id,
+        "marks": _mark_codes(year.operands),
+        "months": [
+            {
+                **{k: e.operands[k] for k in keys},
+                "evidence_id": e.id,
+                "marks": _mark_codes(e.operands),
+            }
+            for e in catalog
+            if e.rule_code == "MONTH_LUCK"
+        ],
+    }
