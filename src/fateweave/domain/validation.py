@@ -68,7 +68,7 @@ _SENTENCE = re.compile(r"(?<=[.!?。])\s+|\n")
 
 # question: words that settle the matter for the reader; a denial after them is fine.
 _VERDICT = re.compile(r"무조건|틀림없이|100\s*%")
-_DENIED = re.compile(r"아니|않")
+_DENIED = re.compile(r"아니|않|없|어렵|보다|말고")
 
 # general (rules-v6): the health section is a traditional constitution reading, never medicine.
 HEALTH_REFERRAL = re.compile(r"의료|병원|전문의|의사")
@@ -429,6 +429,24 @@ def _check_yearly(
     return errors
 
 
+def _check_no_medicine(draft: ReportDraft) -> list[ValidationError]:
+    """An answer that shows health marks names no disease or treatment, except to send the
+    reader to a doctor."""
+    for key, text in draft.sections.items():
+        for sentence in _SENTENCE.split(text):
+            m = HEALTH_NAMED_CONDITIONS.search(sentence) or HEALTH_GENERIC_TERMS.search(sentence)
+            if m and not HEALTH_REFERRAL.search(sentence):
+                return [
+                    _err(
+                        "HEALTH_MEDICAL_CLAIM",
+                        f"the answer names a disease or treatment ({m[0]}); say only that a "
+                        "doctor (의료진) should be seen",
+                        f"sections.{key}",
+                    )
+                ]
+    return []
+
+
 def _check_question(
     draft: ReportDraft,
     catalog: dict[str, Evidence],
@@ -457,6 +475,8 @@ def _check_question(
                 )
             )
             break
+    if "health" in topic.mark_topics:
+        errors += _check_no_medicine(draft)
     if topic.mark_topics:
         default = topic.mark_topics[0] if len(topic.mark_topics) == 1 else None
         errors += [

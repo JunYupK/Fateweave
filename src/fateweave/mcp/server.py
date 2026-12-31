@@ -153,7 +153,7 @@ def _question_request(
     report_id: uuid.UUID | None,
     person: Literal["A", "B"] | None,
 ) -> QuestionRequest | None:
-    """The question of a prepare_analysis call; errors never repeat what was asked."""
+    """The question of a prepare_analysis call; these errors never repeat what was asked."""
     if topic is None and question is None and report_id is None and person is None:
         return None
     try:

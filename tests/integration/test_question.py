@@ -8,7 +8,8 @@ from datetime import date, time
 import pytest
 from helpers import valid_draft
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from fateweave.domain.question import TOPICS
 from fateweave.domain.yearly import TOPIC_KO
@@ -18,6 +19,7 @@ from fateweave.services import analysis as analysis_module
 from fateweave.services.analysis import AnalysisError, AnalysisService
 from fateweave.services.reports import ReportService
 from fateweave.storage.db import make_sessionmaker
+from fateweave.storage.repository import AnalysisRepository
 
 TODAY = date(2026, 12, 31)
 PARTNER = {"birth_date": "1988-03-02", "gender_for_daewoon": "male"}
@@ -276,6 +278,59 @@ async def test_a_person_deleted_while_asking_is_not_stored_again(
     assert exc.value.code == "REPORT_NOT_FOUND"
     ((runs,),) = await _rows(engine, "SELECT count(*) FROM analysis_runs")
     assert runs == 0
+
+
+async def test_deleting_waits_for_a_question_being_stored(
+    engine: AsyncEngine, test_db_url, monkeypatch: pytest.MonkeyPatch
+):
+    """A purge that starts between the last check and the insert still removes the new run."""
+    from fateweave.admin import main
+
+    report_id = await _report(engine, "individual")
+    (person,) = await _source_people(engine, report_id)
+    url = test_db_url.render_as_string(hide_password=False)
+    real = AnalysisRepository.create_run
+    purges: list[asyncio.Task] = []
+
+    async def purge_then_create(self, **kw):
+        argv = ["purge-profile", "--profile-id", str(person), "--confirm"]
+        purges.append(asyncio.create_task(asyncio.to_thread(main, argv, url)))
+        done, _ = await asyncio.wait(purges, timeout=1.5)
+        assert not done  # held back by this transaction
+        return await real(self, **kw)
+
+    monkeypatch.setattr(AnalysisRepository, "create_run", purge_then_create)
+    await _service(engine).prepare_analysis("question", [], inquiry=_ask(report_id=report_id))
+    assert await purges[0] == 0
+    ((runs,),) = await _rows(engine, "SELECT count(*) FROM analysis_runs")
+    assert (runs, await _profile_count(engine)) == (0, 0)
+
+
+async def test_the_app_role_can_ask_from_a_report(engine: AsyncEngine):
+    """In production the app may only SELECT and INSERT birth_profiles (postgres-init.sql)."""
+    report_id = await _report(engine, "individual")
+    role = f"app_{uuid.uuid4().hex[:8]}"
+    async with engine.begin() as conn:
+        for sql in (
+            f"CREATE ROLE {role}",
+            f"GRANT USAGE ON SCHEMA public TO {role}",
+            f"GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA public TO {role}",
+            f"GRANT UPDATE ON analysis_runs TO {role}",
+        ):
+            await conn.execute(text(sql))
+    app = create_async_engine(
+        engine.url, connect_args={"server_settings": {"role": role}}, poolclass=NullPool
+    )
+    try:
+        prepared = await _service(app).prepare_analysis(
+            "question", [], inquiry=_ask(report_id=report_id)
+        )
+        assert await _save(app, prepared)
+    finally:
+        await app.dispose()
+        async with engine.begin() as conn:
+            await conn.execute(text(f"DROP OWNED BY {role}"))
+            await conn.execute(text(f"DROP ROLE {role}"))
 
 
 # ---- saving and listing ----------------------------------------------------------------------

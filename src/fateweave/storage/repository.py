@@ -45,6 +45,13 @@ class AnalysisRepository:
         await self.session.flush()
         return row.id
 
+    async def lock_people(self, ids: list[uuid.UUID], *, deleting: bool = False) -> None:
+        """Until this transaction ends, keep these people from being deleted, or (`deleting`)
+        from being used by a new analysis. Advisory: the app role may not lock their rows."""
+        lock = func.pg_advisory_xact_lock if deleting else func.pg_advisory_xact_lock_shared
+        for pid in sorted(ids):
+            await self.session.execute(select(lock(func.hashtextextended(str(pid), 0))))
+
     async def birth_inputs(self, ids: list[uuid.UUID]) -> dict[uuid.UUID, dict[str, Any]]:
         """Stored birth input per profile id; ids that no longer exist are left out."""
         rows = await self.session.execute(
@@ -346,6 +353,7 @@ class AnalysisRepository:
         ``SET LOCAL`` semantics, so they re-engage when the caller's transaction ends.
         """
         s = self.session
+        await self.lock_people([profile_id], deleting=True)
         await s.execute(text("SELECT set_config('fateweave.maintenance', 'on', true)"))
         try:
             run_ids = select(AnalysisRun.id).where(

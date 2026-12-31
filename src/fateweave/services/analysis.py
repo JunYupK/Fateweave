@@ -257,6 +257,7 @@ class AnalysisService:
             async with self._sessionmaker() as session, session.begin():
                 repo = AnalysisRepository(session)
                 known = [pid for pid, _ in stored]
+                await repo.lock_people(known)
                 if len(await repo.birth_inputs(known)) != len(known):
                     raise AnalysisError(*_NO_REPORT)  # deleted since it was read
                 participant_ids = known + [

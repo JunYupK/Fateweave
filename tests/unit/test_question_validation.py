@@ -237,6 +237,33 @@ def test_verdict_words_in_the_answer(word):
     assert "VERDICT_STATED" in check("job_change", answer=text)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "무조건 참을 필요는 없다.",
+        "무조건 옮겨야 한다고 보기는 어렵다.",
+        "무조건 버티기보다 2월과 3월을 겨냥해 준비하는 편이 낫다.",
+        "100% 옳은 선택은 없다.",
+    ],
+)
+def test_denied_verdict_words_pass(text):
+    assert (
+        check("job_change", answer=f"{text} 시기를 고르고 조건을 확인하는 쪽이 나아 보인다.") == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "codes"),
+    [
+        ("6월은 우울증 치료를 미루지 않는 편이 낫다.", ["HEALTH_MEDICAL_CLAIM"]),
+        ("6월에 수술을 받는 편이 좋다.", ["HEALTH_MEDICAL_CLAIM"]),
+        ("우울증이 걱정되면 의료진과 상담하는 것이 먼저다.", []),
+    ],
+)
+def test_slump_gives_no_medical_advice(text, codes):
+    assert check("slump", counterpoints_extra=text) == codes
+
+
 def test_denied_verdict_words_and_other_sections_pass():
     denied = "무조건 옮기라는 뜻은 아니다. 다만 2월과 3월을 겨냥해 준비하는 편이 나아 보인다."
     assert check("job_change", answer=denied) == []
