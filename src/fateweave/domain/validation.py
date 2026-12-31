@@ -17,9 +17,11 @@ from fateweave.domain.guide import (
     PLAIN_RULE_VERSION,
     SECTIONS,
     TIMING_RULES,
+    YEARLY_REQUIRED_CITATIONS,
     required_sections,
     rule_version_number,
 )
+from fateweave.domain.month_marks import mismatches, missing_months
 from fateweave.domain.plain import PLAIN_TERMS, jargon_limit, jargon_terms
 from fateweave.models.facts import Evidence, PreparedAnalysis
 from fateweave.models.reports import Claim, ReportDraft, ValidationError, ValidationResult
@@ -322,57 +324,103 @@ def _check_candidate_years(
     return errors
 
 
-def _check_general(draft: ReportDraft, catalog: dict[str, Evidence]) -> list[ValidationError]:
-    """Required citations, caveats and the health section of a general report."""
-    errors: list[ValidationError] = []
+def _check_citations(
+    draft: ReportDraft, catalog: dict[str, Evidence], groups: tuple[tuple[str, ...], ...]
+) -> list[ValidationError]:
+    """At least one claim (of any kind) cites evidence of one rule of each group."""
     cited = {
         catalog[eid].rule_code for c in draft.claims for eid in c.evidence_ids if eid in catalog
     }
-    for group in GENERAL_REQUIRED_CITATIONS:
-        if not cited & set(group):
-            errors.append(
-                _err(
-                    "UNSUPPORTED_CLAIM",
-                    f"the general report needs a claim citing {' or '.join(group)} evidence",
-                    "claims",
-                )
-            )
-    if not any(c.strip() for c in draft.caveats):
+    return [
+        _err(
+            "UNSUPPORTED_CLAIM",
+            f"the {draft.report_type} report needs a claim citing {' or '.join(group)} evidence",
+            "claims",
+        )
+        for group in groups
+        if not cited & set(group)
+    ]
+
+
+def _check_caveats(draft: ReportDraft) -> list[ValidationError]:
+    if any(c.strip() for c in draft.caveats):
+        return []
+    return [
+        _err(
+            "MISSING_CAVEATS",
+            "state the limits (birth time, boundaries, traditional reading) once in caveats",
+            "caveats",
+        )
+    ]
+
+
+def _check_health(draft: ReportDraft, key: str) -> list[ValidationError]:
+    """A health section is a traditional constitution reading: disclaimer in, medicine out."""
+    health = draft.sections.get(key, "")
+    if not health.strip():
+        return []
+    errors: list[ValidationError] = []
+    if "진단" not in health or not HEALTH_REFERRAL.search(health):
         errors.append(
             _err(
-                "MISSING_CAVEATS",
-                "state the limits (birth time, boundaries, traditional reading) once in caveats",
-                "caveats",
+                "HEALTH_DISCLAIMER_MISSING",
+                "the health section must say it is not a medical diagnosis and to see a "
+                "doctor (의료진) when something is wrong",
+                f"sections.{key}",
             )
         )
-    health = draft.sections.get("health", "")
-    if health.strip():
-        if "진단" not in health or not HEALTH_REFERRAL.search(health):
+    for sentence in _SENTENCE.split(health):
+        disclaimer = HEALTH_REFERRAL.search(sentence) or (
+            "진단" in sentence and HEALTH_NEGATION.search(sentence)
+        )
+        m = HEALTH_NAMED_CONDITIONS.search(sentence) or (
+            None if disclaimer else HEALTH_GENERIC_TERMS.search(sentence)
+        )
+        if m:
             errors.append(
                 _err(
-                    "HEALTH_DISCLAIMER_MISSING",
-                    "the health section must say it is not a medical diagnosis and to see a "
-                    "doctor (의료진) when something is wrong",
-                    "sections.health",
+                    "HEALTH_MEDICAL_CLAIM",
+                    f"the health section names a disease or treatment ({m.group(0)}); keep "
+                    "to the traditional constitution reading",
+                    f"sections.{key}",
                 )
             )
-        for sentence in _SENTENCE.split(health):
-            disclaimer = HEALTH_REFERRAL.search(sentence) or (
-                "진단" in sentence and HEALTH_NEGATION.search(sentence)
+            break
+    return errors
+
+
+def _check_general(draft: ReportDraft, catalog: dict[str, Evidence]) -> list[ValidationError]:
+    return [
+        *_check_citations(draft, catalog, GENERAL_REQUIRED_CITATIONS),
+        *_check_caveats(draft),
+        *_check_health(draft, "health"),
+    ]
+
+
+def _check_yearly(
+    draft: ReportDraft,
+    catalog: dict[str, Evidence],
+    block: dict[str, Any],
+    texts: list[tuple[str, str]],
+) -> list[ValidationError]:
+    """Citations, caveats, health, all twelve months, and agreement with the server's marks."""
+    errors = [
+        *_check_citations(draft, catalog, YEARLY_REQUIRED_CITATIONS),
+        *_check_caveats(draft),
+        *_check_health(draft, "year_health"),
+    ]
+    monthly = draft.sections.get("monthly", "")
+    if monthly.strip() and (missing := missing_months(monthly, block)):
+        errors.append(
+            _err(
+                "MONTHS_MISSING",
+                f"the monthly section never names {', '.join(missing)}",
+                "sections.monthly",
             )
-            m = HEALTH_NAMED_CONDITIONS.search(sentence) or (
-                None if disclaimer else HEALTH_GENERIC_TERMS.search(sentence)
-            )
-            if m:
-                errors.append(
-                    _err(
-                        "HEALTH_MEDICAL_CLAIM",
-                        f"the health section names a disease or treatment ({m.group(0)}); keep "
-                        "to the traditional constitution reading",
-                        "sections.health",
-                    )
-                )
-                break
+        )
+    errors += [
+        _err("MONTH_MARK_MISMATCH", message, path) for path, message in mismatches(texts, block)
+    ]
     return errors
 
 
@@ -439,6 +487,7 @@ def validate_report(draft: ReportDraft, run: PreparedAnalysis) -> ValidationResu
     has_timing = any(e.rule_code == timing_rule for e in run.evidence_catalog)
     if (
         run.rule_version != "rules-v1"
+        and draft.report_type in ("individual", "couple")  # others: _check_citations
         and has_timing
         and not any(
             catalog.get(eid) is not None and catalog[eid].rule_code == timing_rule
@@ -463,6 +512,8 @@ def validate_report(draft: ReportDraft, run: PreparedAnalysis) -> ValidationResu
         and rule_version_number(run.rule_version) >= PLAIN_RULE_VERSION
     ):
         errors.extend(_check_general(draft, catalog))
+    if draft.report_type == "yearly" and run.mode == "yearly":
+        errors.extend(_check_yearly(draft, catalog, run.assessments["year_luck"], texts))
     if draft.report_type == "couple" and run.mode == "couple":
         errors.extend(_check_scores(draft, catalog, texts))
         errors.extend(_check_candidate_years(catalog, texts))
