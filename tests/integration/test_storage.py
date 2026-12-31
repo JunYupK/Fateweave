@@ -248,11 +248,12 @@ async def test_separate_database_role_denied_cross_database(server_url, test_db_
         await admin.dispose()
 
 
-async def test_mode_constraint_accepts_general_rejects_other(engine: AsyncEngine):
+@pytest.mark.parametrize("mode", ["general", "yearly"])
+async def test_mode_constraint_accepts_new_modes_rejects_other(engine: AsyncEngine, mode: str):
     maker = make_sessionmaker(engine)
     async with maker() as s:
         repo = AnalysisRepository(s)
-        await _run(repo, [await _profile(repo)], mode="general")
+        await _run(repo, [await _profile(repo)], mode=mode)
         await s.commit()
     async with maker() as s:
         repo = AnalysisRepository(s)
@@ -261,7 +262,8 @@ async def test_mode_constraint_accepts_general_rejects_other(engine: AsyncEngine
             await s.flush()
 
 
-def test_migration_0002_round_trip(server_url):
+@pytest.mark.parametrize(("mode", "previous"), [("general", "0001"), ("yearly", "0002")])
+def test_mode_migration_round_trip(server_url, mode, previous):
     name = f"fateweave_mig_{secrets.token_hex(4)}"
     asyncio.run(_admin(server_url, f'CREATE DATABASE "{name}"'))
     url = server_url.set(database=name)
@@ -280,16 +282,16 @@ def test_migration_0002_round_trip(server_url):
 
     insert = (
         "INSERT INTO analysis_runs (id, mode, participant_ids, snapshot, snapshot_hash, "
-        "policy_version, rule_version, status) VALUES (gen_random_uuid(), 'general', '{}', "
+        f"policy_version, rule_version, status) VALUES (gen_random_uuid(), '{mode}', '{{}}', "
         "'{}'::jsonb, 'h', 'manse-v2', 'rules-v6', 'PREPARED')"
     )
     try:
         command.upgrade(cfg, "head")
         asyncio.run(sql(insert))
         with pytest.raises(DBAPIError):
-            command.downgrade(cfg, "0001")
+            command.downgrade(cfg, previous)
         asyncio.run(sql("DELETE FROM analysis_runs"))
-        command.downgrade(cfg, "0001")
+        command.downgrade(cfg, previous)
         command.upgrade(cfg, "head")
     finally:
         asyncio.run(_admin(server_url, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))

@@ -48,7 +48,7 @@ async def _prepared(engine: AsyncEngine, mode: str = "individual") -> PreparedAn
     svc = AnalysisService(make_sessionmaker(engine), clock=_clock)
     profiles = (
         [_profile()]
-        if mode == "individual"
+        if mode != "couple"
         else [_profile(), _profile(birth_date="1988-03-02", gender_for_daewoon="male")]
     )
     return await svc.prepare_analysis(mode, profiles)
@@ -719,3 +719,22 @@ async def test_purge_profile_include_orphans(engine: AsyncEngine, test_db_url, c
         ("purge-orphan-profile", str(pids[1])),
     ]
     assert events[1]["counts"]["birth_profiles"] == 1
+
+
+async def test_list_and_view_name_the_year_of_yearly_reports(engine: AsyncEngine):
+    svc = _reports(engine)
+    ids = {}
+    for mode in ("yearly", "individual"):
+        prepared = await _prepared(engine, mode)
+        result = await svc.finalize_report(prepared.analysis_id, valid_draft(prepared), mode)
+        assert result.status == "FINALIZED", result
+        ids[mode] = result.report_id
+    (yearly,) = await svc.list_reports(mode="yearly")
+    assert yearly.report_id == ids["yearly"] and yearly.target_year == 2027
+    (individual,) = await svc.list_reports(mode="individual")
+    assert individual.target_year is None
+    assert (await svc.get_report(ids["individual"])).target_year is None
+    with pytest.raises(ReportError) as exc:
+        await svc.list_reports(mode="other")  # type: ignore[arg-type]
+    for mode in ("individual", "couple", "general", "yearly"):
+        assert mode in exc.value.message

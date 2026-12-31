@@ -237,3 +237,51 @@ async def test_prepare_general_persists_one_participant(engine: AsyncEngine):
     with pytest.raises(AnalysisError) as exc:
         await svc.prepare_analysis("general", [_profile(), _profile()])
     assert exc.value.code == "INVALID_INPUT"
+
+
+def _yearly_service(engine: AsyncEngine, today: date) -> AnalysisService:
+    return AnalysisService(make_sessionmaker(engine), clock=lambda: today)
+
+
+async def test_prepare_yearly_persists_the_target_year(engine: AsyncEngine):
+    svc = _yearly_service(engine, date(2026, 12, 31))
+    prepared = await svc.prepare_analysis("yearly", [_profile()], target_year=2027)
+    assert prepared.mode == "yearly" and list(prepared.facts) == ["self"]
+    assert (prepared.start_year, prepared.horizon_years) == (2027, 1)
+    assert [s.year for s in prepared.facts["self"].sewoon] == [2027]
+    block = prepared.assessments["year_luck"]
+    ids = {e.id for e in prepared.evidence_catalog}
+    assert block["target_year"] == 2027 and len(block["months"]) == 13
+    assert {m["evidence_id"] for m in block["months"]} <= ids
+    assert prepared.scoring_versions == {"year_luck": "year-luck-v1"}
+    assert prepared.writing_guide["required_timing_rule"] == "MONTH_LUCK"
+    assert await svc.get_prepared(prepared.analysis_id) == prepared
+
+
+@pytest.mark.parametrize(
+    ("today", "expected"),
+    [
+        (date(2026, 12, 31), 2027),
+        (date(2027, 1, 1), 2027),
+        (date(2027, 9, 30), 2027),
+        (date(2027, 10, 1), 2028),
+    ],
+)
+async def test_yearly_default_year(engine: AsyncEngine, today: date, expected: int):
+    prepared = await _yearly_service(engine, today).prepare_analysis("yearly", [_profile()])
+    assert prepared.start_year == expected
+
+
+async def test_target_year_limits(engine: AsyncEngine):
+    svc = _yearly_service(engine, date(2026, 12, 31))
+    for year in (2025, 2031):
+        assert (await svc.prepare_analysis("yearly", [_profile()], target_year=year)).start_year
+    for kwargs in (
+        {"mode": "yearly", "profiles": [_profile()], "target_year": 2024},
+        {"mode": "yearly", "profiles": [_profile()], "target_year": 2032},
+        {"mode": "general", "profiles": [_profile()], "target_year": 2027},
+        {"mode": "yearly", "profiles": [_profile(), _profile()]},
+    ):
+        with pytest.raises(AnalysisError) as exc:
+            await svc.prepare_analysis(**kwargs)
+        assert exc.value.code == "INVALID_INPUT"

@@ -20,6 +20,7 @@ from fateweave.domain.general import build_general_evidence
 from fateweave.domain.guide import writing_guide
 from fateweave.domain.manse import compute_chart
 from fateweave.domain.rules import build_individual_evidence
+from fateweave.domain.yearly import build_yearly_evidence, year_luck_block
 from fateweave.models.facts import ChartSnapshot, Evidence, Mode, PreparedAnalysis
 from fateweave.models.inputs import BirthProfileInput
 from fateweave.storage.repository import AnalysisRepository, RunRow
@@ -27,7 +28,11 @@ from fateweave.storage.repository import AnalysisRepository, RunRow
 log = logging.getLogger(__name__)
 
 MIN_HORIZON, MAX_HORIZON = 1, 30
-_EXPECTED_PROFILES = {"individual": 1, "couple": 2, "general": 1}
+_EXPECTED_PROFILES = {"individual": 1, "couple": 2, "general": 1, "yearly": 1}
+# yearly: years a fortune can be asked for, relative to today, and the month from which the
+# default is next year.
+_YEARS_BACK, _YEARS_AHEAD = 1, 5
+_NEXT_YEAR_FROM_MONTH = 10
 
 
 class AnalysisError(Exception):
@@ -89,6 +94,20 @@ def _missing_data(facts: dict[str, ChartSnapshot]) -> list[str]:
     return notes
 
 
+def _target_year(mode: Mode, target_year: int | None, today: date) -> int | None:
+    """The year of a yearly analysis (None for the other modes, which take no target year)."""
+    if mode != "yearly":
+        if target_year is not None:
+            raise AnalysisError("INVALID_INPUT", "target_year is only for mode 'yearly'")
+        return None
+    if target_year is None:
+        return today.year + (today.month >= _NEXT_YEAR_FROM_MONTH)
+    first, last = today.year - _YEARS_BACK, today.year + _YEARS_AHEAD
+    if not first <= target_year <= last:
+        raise AnalysisError("INVALID_INPUT", f"target_year must be {first}..{last}")
+    return target_year
+
+
 class AnalysisService:
     def __init__(
         self,
@@ -103,6 +122,7 @@ class AnalysisService:
         mode: Mode,
         profiles: list[BirthProfileInput],
         horizon_years: int = 10,
+        target_year: int | None = None,
     ) -> PreparedAnalysis:
         expected = _EXPECTED_PROFILES.get(mode)
         if expected is None:
@@ -116,7 +136,10 @@ class AnalysisService:
                 "INVALID_INPUT", f"horizon_years must be {MIN_HORIZON}..{MAX_HORIZON}"
             )
 
-        start_year = self._clock().year
+        today = self._clock()
+        start_year = today.year
+        if (year := _target_year(mode, target_year, today)) is not None:
+            start_year, horizon_years = year, 1
         keys = ["A", "B"] if mode == "couple" else ["self"]
         try:
             normalized = [normalize_birth(p) for p in profiles]
@@ -138,6 +161,9 @@ class AnalysisService:
             catalog: list[Evidence] = build_individual_evidence(charts[0], "self")
         elif mode == "general":
             catalog = build_general_evidence(charts[0], "self")
+        elif mode == "yearly":
+            catalog = build_yearly_evidence(charts[0], start_year)
+            assessments = {"year_luck": year_luck_block(catalog, start_year)}
         else:
             catalog = build_couple_evidence(charts[0], charts[1], start_year, years=horizon_years)
             assessments, scored = build_couple_assessments(

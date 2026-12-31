@@ -11,6 +11,7 @@ from helpers import invalid_draft, run_deterministic_e2e, valid_draft
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from fateweave.domain.yearly import TOPICS, mark_ko
 from fateweave.models.inputs import BirthProfileInput
 from fateweave.services.analysis import AnalysisService
 from fateweave.services.reports import ReportService
@@ -27,7 +28,7 @@ def _births(mode: str) -> list[BirthProfileInput]:
         gender_for_daewoon="female",
         longitude=127.0,
     )
-    if mode in ("individual", "general"):
+    if mode != "couple":
         return [first]
     second = BirthProfileInput(
         birth_date="1992-05-15",
@@ -67,6 +68,39 @@ async def test_general_complete_without_external_llm(engine: AsyncEngine):
     positions = [md.index(f"## {h}") for h in headings]
     assert positions == sorted(positions)
     assert view.scoring_versions == {}
+
+
+async def test_yearly_complete_without_external_llm(engine: AsyncEngine):
+    report_id = await run_deterministic_e2e(engine, "yearly", _births("yearly"))
+    sessionmaker = make_sessionmaker(engine)
+    reports = ReportService(sessionmaker)
+    view = await reports.get_report(report_id)
+    prepared = await AnalysisService(sessionmaker).get_prepared(view.analysis_id)
+    assert prepared is not None
+    md = view.content
+    assert isinstance(md, str) and md.startswith("# 2027년 신년운세 리포트")
+    assert view.target_year == 2027 and "- year_luck_version: year-luck-v1" in md
+
+    # The server's own table follows the monthly section and equals the stored marks.
+    table = md.split("### 월별 표시 (서버 계산)")[1].split("\n## ")[0]
+    assert md.index("## 월별 흐름") < md.index("### 월별 표시") < md.index("## 주장 목록")
+    rows = [
+        [c.strip() for c in line.strip("|").split("|")]
+        for line in table.splitlines()
+        if line.startswith("|")
+    ]
+    assert rows[0] == ["달", "기간", "재물", "일", "건강", "연애"]
+    months = prepared.assessments["year_luck"]["months"]
+    assert len(rows) == 2 + 13
+    for row, month in zip(rows[2:], months, strict=True):
+        assert row[0].startswith(month["label"])
+        assert row[2:] == [mark_ko(t, month["marks"][t]) for t in TOPICS]
+    assert "지난해 기운" in rows[2][0] and "1월 5일~2월 3일" in rows[2][1]
+
+    draft = valid_draft(prepared, caveats=["고쳐 쓴 주의사항이다."])
+    await reports.create_correction(report_id, draft, "문구 정정")
+    corrected = await reports.get_report(report_id)
+    assert corrected.version == 2 and "### 월별 표시 (서버 계산)" in str(corrected.content)
 
 
 async def test_invalid_report_leaves_prepared_state(engine: AsyncEngine):
