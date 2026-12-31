@@ -3,6 +3,17 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+TopicKey = Literal[
+    "job_change",
+    "work_style",
+    "money_timing",
+    "money_habit",
+    "love_outlook",
+    "marry_partner",
+    "relation_conflict",
+    "slump",
+]
+
 
 class BirthProfileInput(BaseModel):
     model_config = ConfigDict(frozen=True)
